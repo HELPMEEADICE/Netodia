@@ -210,7 +210,7 @@ md-5 = "0.11.0"
 num-bigint = "0.4.6"
 hmac = "0.13.0"
 sha2 = "0.11.0"
-x25519-dalek = "2.0.1"
+x25519-dalek = "3.0.0"
 flate2 = "1.1.10"
 keyring = { version = "3.6.3", features = ["windows-native", "sync-secret-service", "crypto-rust"] }
 qrcode = { version = "0.14.1", default-features = false }
