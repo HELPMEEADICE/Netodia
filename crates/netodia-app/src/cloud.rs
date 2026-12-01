@@ -656,11 +656,13 @@ impl CloudService {
     /// Cached membership for player controls. `None` means this account's liked set has not yet
     /// been fetched in this process; callers can still write the toggle and refresh it afterward.
     pub fn cached_is_liked(&self, song_id: i64) -> Option<bool> {
-        let status = self.status();
-        let account_id = status.account?.id;
+        let (account_id, current_generation) = {
+            let status = self.status.borrow();
+            (status.account.as_ref()?.id, status.generation)
+        };
         let cache = self.liked_ids_cache.read();
         let (cached_account, generation, ids) = cache.as_ref()?;
-        (*cached_account == account_id && *generation == status.generation)
+        (*cached_account == account_id && *generation == current_generation)
             .then(|| ids.contains(&song_id))
     }
 

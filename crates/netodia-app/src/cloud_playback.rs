@@ -1475,9 +1475,7 @@ fn queue_cloud_tracks(
     play_next: bool,
 ) {
     if play_next {
-        for track in tracks.into_iter().rev() {
-            queue.insert_next(track);
-        }
+        queue.insert_next_many(tracks.into_iter());
     } else {
         queue.add_tracks(tracks);
     }

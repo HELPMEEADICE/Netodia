@@ -60,9 +60,25 @@ pub(crate) fn push_fixed<const DECIMALS: u32>(out: &mut String, value: f32) {
     }
     let magnitude = units.unsigned_abs();
     let scale = u32::from(scale);
-    let width = DECIMALS as usize;
-    // Writing into a String cannot fail.
-    let _ = write!(out, "{}.{:0width$}", magnitude / scale, magnitude % scale);
+    let whole = magnitude / scale;
+    if whole < 10 {
+        out.push(char::from_digit(whole, 10).unwrap_or('0'));
+    } else {
+        // Only an out-of-range coordinate needs multiple integer digits.
+        let _ = write!(out, "{whole}");
+    }
+    out.push('.');
+    // The scale and the number of digits are compile-time constants. This is the hot
+    // part of writing both SVG paths, once per coordinate on every frame.
+    let mut divisor = scale;
+    for _ in 0..DECIMALS {
+        divisor /= 10;
+        let digit = magnitude / divisor % 10;
+        out.push(char::from_digit(digit, 10).unwrap_or('0'));
+    }
+    if DECIMALS == 0 {
+        out.push('0');
+    }
 }
 
 /// Convert a decibel value to a linear amplitude factor.
