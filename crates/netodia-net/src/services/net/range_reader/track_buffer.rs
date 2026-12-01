@@ -1,6 +1,7 @@
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::ops::Range;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
 use futures_util::{StreamExt, stream};
@@ -43,16 +44,26 @@ impl Drop for BufferTask {
 pub(super) struct TrackBuffer {
     // Slot zero is the pinned probe. Publish other slots only after a complete write.
     file: File,
-    present: Box<[bool]>,
+    present: Arc<[AtomicBool]>,
     byte_len: u64,
     task: Weak<BufferTask>,
 }
 
 impl TrackBuffer {
+    pub(super) fn new(file: File, byte_len: u64) -> Option<Self> {
+        let chunk_count = usize::try_from(byte_len.div_ceil(CHUNK_BYTES)).ok()?;
+        Some(Self {
+            file,
+            present: (0..chunk_count).map(|_| AtomicBool::new(false)).collect(),
+            byte_len,
+            task: Weak::new(),
+        })
+    }
+
     pub(super) fn read_chunk(&mut self, position: u64) -> Option<RangeChunk> {
         let index = chunk_index(position)?;
-        let present = self.present.get_mut(index)?;
-        if !*present {
+        let present = self.present.get(index)?;
+        if !present.load(Ordering::Relaxed) {
             return None;
         }
         let start = position / CHUNK_BYTES * CHUNK_BYTES;
@@ -65,7 +76,7 @@ impl TrackBuffer {
             .is_err()
         {
             // The file is a cache. A foreground miss can still recover from the CDN.
-            *present = false;
+            present.store(false, Ordering::Relaxed);
             return None;
         }
         Some(RangeChunk { start, bytes: Arc::new(bytes) })
@@ -84,18 +95,25 @@ impl TrackBuffer {
             return Ok(());
         }
         let first = usize::try_from(start / CHUNK_BYTES).map_err(io::Error::other)?;
-        let slots = &mut self.present[first..first + bytes.len().div_ceil(super::CHUNK_SIZE)];
+        let slots = &self.present[first..first + bytes.len().div_ceil(super::CHUNK_SIZE)];
         // Preserve published bytes when a seek races the download, even if a write fails
         // halfway through. An ordinary background segment is one contiguous write.
         let mut offset = 0;
-        while let Some(gap) = slots[offset..].iter().position(|&ready| !ready) {
+        while let Some(gap) =
+            slots[offset..].iter().position(|ready| !ready.load(Ordering::Relaxed))
+        {
             let lo = offset + gap;
-            let hi = slots[lo..].iter().position(|&ready| ready).map_or(slots.len(), |n| lo + n);
+            let hi = slots[lo..]
+                .iter()
+                .position(|ready| ready.load(Ordering::Relaxed))
+                .map_or(slots.len(), |n| lo + n);
             let from = lo * super::CHUNK_SIZE;
             let to = (hi * super::CHUNK_SIZE).min(bytes.len());
             self.file.seek(SeekFrom::Start(start + from as u64))?;
             self.file.write_all(&bytes[from..to])?;
-            slots[lo..hi].fill(true);
+            for ready in &slots[lo..hi] {
+                ready.store(true, Ordering::Relaxed);
+            }
             offset = hi;
         }
         Ok(())
@@ -117,19 +135,13 @@ pub(super) fn start(reader: &RangeReader, client: reqwest::Client) -> Option<Arc
         return None;
     }
     if media.track_buffer.is_none() {
-        let chunk_count = chunk_index(byte_len - 1)? + 1;
-        media.track_buffer = Some(TrackBuffer {
-            file: tempfile::tempfile().ok()?,
-            present: vec![false; chunk_count].into_boxed_slice(),
-            byte_len,
-            task: Weak::new(),
-        });
+        media.track_buffer = TrackBuffer::new(tempfile::tempfile().ok()?, byte_len);
     }
     let buffer = media.track_buffer.as_mut()?;
     if let Some(task) = buffer.task.upgrade().filter(|task| task.is_running()) {
         return Some(task);
     }
-    if buffer.present[1..].iter().all(|&ready| ready) {
+    if buffer.present[1..].iter().all(|ready| ready.load(Ordering::Relaxed)) {
         return None;
     }
 
@@ -138,6 +150,7 @@ pub(super) fn start(reader: &RangeReader, client: reqwest::Client) -> Option<Arc
         url: reader.url.clone(),
         validator: reader.validator.clone(),
         byte_len,
+        present: Arc::downgrade(&buffer.present),
         media: Arc::downgrade(&reader.media),
     };
     let task = Arc::new(BufferTask(runtime.spawn(download.run())));
@@ -150,6 +163,9 @@ struct Download {
     url: reqwest::Url,
     validator: Option<HeaderValue>,
     byte_len: u64,
+    // Checking for missing ranges on the async runtime must never wait for file I/O.
+    // Actual reads and writes share the media lock, so the flags need no ordering fence.
+    present: Weak<[AtomicBool]>,
     media: Weak<Mutex<CachedMedia>>,
 }
 
@@ -201,11 +217,9 @@ impl Download {
     }
 
     fn first_missing(&self, segment: &Range<u64>) -> Option<u64> {
-        let media = self.media.upgrade()?;
-        let media = media.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let buffer = media.track_buffer.as_ref()?;
+        let present = self.present.upgrade()?;
         (chunk_index(segment.start)?..=chunk_index(segment.end - 1)?)
-            .find(|&index| !buffer.present[index])
+            .find(|&index| !present[index].load(Ordering::Relaxed))
             .and_then(|index| u64::try_from(index).ok())
             .map(|index| index * CHUNK_BYTES)
     }
