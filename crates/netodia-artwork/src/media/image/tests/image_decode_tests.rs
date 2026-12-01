@@ -196,3 +196,20 @@ fn an_extreme_ratio_never_rounds_an_axis_to_zero() {
     assert!(width > 0 && height > 0, "got {width}x{height}");
     assert!(width <= 512 && height <= 512);
 }
+
+#[test]
+fn shared_resize_matches_the_image_buffer_pixel_for_pixel() -> TestResult {
+    let source = RgbImage::from_fn(29, 17, |x, y| {
+        let byte = |n| u8::try_from(n).unwrap_or_default();
+        image::Rgb([byte(x * 7), byte(y * 11), byte(x ^ y)])
+    });
+    for filter in [FilterType::Box, FilterType::Lanczos3] {
+        for (w, h) in [(29, 17), (9, 11), (19, 19)] {
+            let reference = resize_rgb8_image(Cow::Borrowed(&source), w, h, filter)
+                .ok_or("image resize failed")?;
+            let shared = resize_shared_rgb8(&source, w, h, filter).ok_or("shared resize failed")?;
+            assert_eq!(shared.as_bytes(), reference.as_raw());
+        }
+    }
+    Ok(())
+}

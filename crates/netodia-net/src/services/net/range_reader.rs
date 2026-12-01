@@ -60,7 +60,7 @@ pub enum MediaError {
 #[derive(Clone)]
 struct RangeChunk {
     start: u64,
-    bytes: Arc<[u8]>,
+    bytes: Arc<Vec<u8>>,
 }
 
 enum Storage {
@@ -75,8 +75,14 @@ struct CachedMedia {
 }
 
 impl CachedMedia {
-    fn buffered_chunk(&self, position: u64) -> Option<&RangeChunk> {
-        self.track_buffer.as_ref()?.chunk(position)
+    fn remember(&mut self, chunk: &RangeChunk) {
+        if let Storage::Range { recent, .. } = &mut self.storage {
+            recent.retain(|cached| cached.start != chunk.start);
+            if recent.len() == CACHED_CHUNKS - 1 {
+                recent.pop_back();
+            }
+            recent.push_front(chunk.clone());
+        }
     }
 }
 
@@ -229,10 +235,13 @@ impl RangeReader {
 
     fn fill_range(&mut self) -> Result<Option<RangeChunk>, MediaError> {
         let byte_len = {
-            let media = self.lock_media();
+            let mut media = self.lock_media();
             // A background request can finish between a cache miss and the next retry.
-            if let Some(chunk) = media.buffered_chunk(self.position) {
-                return Ok(Some(chunk.clone()));
+            if let Some(chunk) =
+                media.track_buffer.as_mut().and_then(|b| b.read_chunk(self.position))
+            {
+                media.remember(&chunk);
+                return Ok(Some(chunk));
             }
             media.byte_len
         };
@@ -308,22 +317,16 @@ impl RangeReader {
             media.byte_len = byte_len;
         }
         if let Some(buffer) = &mut media.track_buffer {
-            buffer.cache(chunk);
+            // A cache write failure must not interrupt the stream.
+            let _ = buffer.store(chunk.start, &chunk.bytes);
         }
-        if let Storage::Range { recent, .. } = &mut media.storage {
-            // Concurrent decoders may finish the same range. Keep only one cached copy.
-            recent.retain(|cached| cached.start != chunk.start);
-            if recent.len() == CACHED_CHUNKS - 1 {
-                recent.pop_back();
-            }
-            recent.push_front(chunk.clone());
-        }
+        media.remember(chunk);
     }
 
     fn read_cached(&self, buffer: &mut [u8]) -> io::Result<Option<usize>> {
         let mut media = self.lock_media();
-        if let Some(chunk) = media.buffered_chunk(self.position) {
-            return copy_chunk(&chunk.bytes, self.position - chunk.start, buffer).map(Some);
+        if media.byte_len.is_some_and(|len| self.position >= len) {
+            return Ok(Some(0));
         }
         match &mut media.storage {
             Storage::Spool(file) => {
@@ -352,7 +355,7 @@ impl RangeReader {
 
 impl Read for RangeReader {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        if buffer.is_empty() || self.byte_len().is_some_and(|len| self.position >= len) {
+        if buffer.is_empty() {
             return Ok(0);
         }
 

@@ -92,6 +92,29 @@ fn an_empty_window_has_no_trigger() {
     assert_eq!(find_trigger(&[], 16), 0);
 }
 
+#[test]
+fn reverse_trigger_search_matches_forward_hysteresis() {
+    let values = [-1.0, -TRIGGER_HYSTERESIS, -0.01, 0.0, 0.5, f32::NAN];
+    for mut pattern in 0..values.len().pow(5) {
+        let samples: [f32; 5] = std::array::from_fn(|_| {
+            let sample = values[pattern % values.len()];
+            pattern /= values.len();
+            sample
+        });
+        let mut armed = false;
+        let mut trigger = 0;
+        for (i, &sample) in samples.iter().enumerate() {
+            if sample < -TRIGGER_HYSTERESIS {
+                armed = true;
+            } else if armed && sample >= 0.0 {
+                trigger = i;
+                armed = false;
+            }
+            assert_eq!(find_trigger(&samples, i + 1), trigger);
+        }
+    }
+}
+
 // --- min_max_columns ---------------------------------------------------------
 
 #[test]

@@ -20,14 +20,13 @@
 //! nor `Sync`, so it can neither live in a cross-thread cache nor come out of a Rayon pipeline.
 //! `SharedPixelBuffer<Rgb8Pixel>` is both, and refcounted.
 
-use std::borrow::Cow;
 use std::collections::{HashSet, VecDeque};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
-use image::RgbImage;
+use fast_image_resize::{PixelType, images::ImageRef};
 use lru::LruCache;
 use parking_lot::Mutex;
 use rayon::prelude::*;
@@ -35,8 +34,8 @@ use slint::{Image, Rgb8Pixel, SharedPixelBuffer};
 
 use super::decoded::Decoded;
 use super::image_decode::{
-    FilterType, MAX_SOURCE_DIM, decode_capped_to, large_decode_guard, resize_rgb8,
-    resize_rgb8_image, source_pixels,
+    FilterType, MAX_SOURCE_DIM, decode_capped_to, large_decode_guard, resize_shared_rgb8,
+    source_pixels,
 };
 
 /// Row-tier thumbnail size at a 1× display — just over the now-playing bar's tile, the larger of
@@ -263,14 +262,10 @@ impl CoverThumbs {
             full.into_par_iter()
                 .filter_map(|(path, buf)| {
                     let source =
-                        RgbImage::from_raw(buf.width(), buf.height(), buf.as_bytes().to_vec())?;
-                    let proxy = resize_rgb8_image(
-                        Cow::Owned(source),
-                        proxy_dim,
-                        proxy_dim,
-                        FilterType::Box,
-                    )?;
-                    Some((path, buffer_from_rgb(&proxy)))
+                        ImageRef::new(buf.width(), buf.height(), buf.as_bytes(), PixelType::U8x3)
+                            .ok()?;
+                    let proxy = resize_shared_rgb8(&source, proxy_dim, proxy_dim, FilterType::Box)?;
+                    Some((path, proxy))
                 })
                 .collect::<Vec<(PathBuf, SharedPixelBuffer<Rgb8Pixel>)>>()
         };
@@ -686,16 +681,7 @@ fn decode_thumb_buffer(path: &Path, thumb_size: u32) -> Option<SharedPixelBuffer
     // Bounded by the source's own long edge: a cover smaller than the tier is drawn at the
     // tier's size either way, and enlarging it here only buys a bigger buffer.
     let side = thumb_size.min(dyn_img.width().max(dyn_img.height()));
-    let thumb = resize_rgb8(&dyn_img, side, side, FilterType::Box)?;
-    Some(buffer_from_rgb(&thumb))
-}
-
-/// An RGB8 image as the refcounted buffer the cache and `FemtoVG` both take.
-fn buffer_from_rgb(img: &RgbImage) -> SharedPixelBuffer<Rgb8Pixel> {
-    let (w, h) = img.dimensions();
-    let mut buf = SharedPixelBuffer::<Rgb8Pixel>::new(w, h);
-    buf.make_mut_bytes().copy_from_slice(img.as_raw());
-    buf
+    resize_shared_rgb8(&dyn_img.into_rgb8(), side, side, FilterType::Box)
 }
 
 #[cfg(test)]

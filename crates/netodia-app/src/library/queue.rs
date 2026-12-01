@@ -142,11 +142,7 @@ async fn play_next_many(
 
     log::debug!("queue: play next, {} track(s)", summaries.len());
     with_state_emit(player_state, sinks, |s| {
-        // `insert_next` always lands at `current_index + 1`, so walking the
-        // input backwards is what produces forward order.
-        for summary in summaries.into_iter().rev() {
-            s.queue.insert_next(summary);
-        }
+        s.queue.insert_next_many(summaries.into_iter());
     });
     Ok(())
 }

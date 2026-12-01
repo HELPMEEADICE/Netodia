@@ -90,13 +90,19 @@ impl QueueState {
     }
 
     pub fn insert_next(&mut self, track: Arc<TrackSummary>) {
-        let track_idx = self.tracks.len();
-        self.tracks.push(track);
-        self.original_order.push(track_idx);
+        self.insert_next_many(std::iter::once(track));
+    }
 
-        let insert_pos = self.current_index.map_or(0, |ci| ci + 1).min(self.play_order.len());
-        self.play_order.insert(insert_pos, track_idx);
-        self.version += 1;
+    /// Insert a selection in playback order, shifting the queue tail once.
+    pub fn insert_next_many(&mut self, tracks: impl DoubleEndedIterator<Item = Arc<TrackSummary>>) {
+        let start = self.tracks.len();
+        // Preserve the canonical and unshuffle order of successive reverse-order inserts.
+        self.tracks.extend(tracks.rev());
+        let added = start..self.tracks.len();
+        self.version += added.len() as u64;
+        self.original_order.extend(added.clone());
+        let pos = self.current_index.map_or(0, |i| i.saturating_add(1)).min(self.play_order.len());
+        self.play_order.splice(pos..pos, added.rev());
     }
 
     pub fn remove_at(&mut self, index: usize) -> bool {

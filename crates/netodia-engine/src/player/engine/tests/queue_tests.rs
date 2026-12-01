@@ -125,6 +125,20 @@ fn insert_next_clamps_to_end() -> Result<(), AppError> {
     Ok(())
 }
 
+#[test]
+fn batch_play_next_preserves_canonical_order_and_queue_version() {
+    let mut q = make_queue(3);
+    q.apply_shuffle_order(&[1, 2, 0]);
+    let version = q.version;
+    q.insert_next_many([make_summary(10, "A", 100), make_summary(11, "B", 100)].into_iter());
+
+    assert_eq!(q.play_order, [1, 4, 3, 2, 0]);
+    assert_eq!(q.original_order, [0, 1, 2, 3, 4]);
+    assert_eq!(q.tracks[3].id, 11);
+    assert_eq!(q.tracks[4].id, 10);
+    assert_eq!(q.version, version + 2);
+}
+
 // ── remove_at ───────────────────────────────────────────────────────
 
 #[test]

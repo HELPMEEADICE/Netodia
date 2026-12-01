@@ -1,5 +1,5 @@
 use super::{CHUNK_BYTES, RangeReader, listener_url, request, track_buffer};
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::net::{TcpListener, TcpStream};
 use std::time::{Duration, Instant};
 
@@ -116,6 +116,15 @@ fn parallel_segments_buffer_the_entire_track_for_a_reopened_reader() -> TestResu
         let mut received = Vec::new();
         reopened.read_to_end(&mut received)?;
         assert_eq!(received, body);
+
+        // The earliest chunks have fallen out of the decoder's 2 MiB hot cache.
+        // Both cursors must still seek independently with the server gone.
+        let mut sample = [0; 93];
+        for (cursor, start) in [(&mut reader, head - 7), (&mut reopened, 2 * head - 11)] {
+            cursor.seek(SeekFrom::Start(u64::try_from(start)?))?;
+            cursor.read_exact(&mut sample)?;
+            assert_eq!(sample, body[start..start + sample.len()]);
+        }
         Ok(())
     })
 }
@@ -159,4 +168,32 @@ fn a_failed_background_range_leaves_serial_playback_available() -> TestResult {
         assert_eq!(received, body);
         Ok(())
     })
+}
+
+#[test]
+fn overlapping_ranges_preserve_completed_chunks_and_recover_after_a_short_disk_read() -> TestResult
+{
+    let file = tempfile::tempfile()?;
+    let truncate = file.try_clone()?;
+    let size = usize::try_from(CHUNK_BYTES)?;
+    let mut buffer =
+        track_buffer::TrackBuffer::new(file, 3 * CHUNK_BYTES + 13).ok_or("invalid buffer size")?;
+
+    // Foreground wins the middle chunk. Neither the short response nor a hole in the
+    // file is usable until an entire aligned chunk has been stored.
+    buffer.store(2 * CHUNK_BYTES, &vec![2; size])?;
+    buffer.store(CHUNK_BYTES, &[9; 10])?;
+    assert!(buffer.read_chunk(CHUNK_BYTES).is_none());
+    buffer.store(CHUNK_BYTES, &vec![3; 2 * size + 13])?;
+    for (offset, expected, len) in [(1, 3, size), (2, 2, size), (3, 3, 13)] {
+        let chunk = buffer.read_chunk(offset * CHUNK_BYTES + 1).ok_or("missing chunk")?;
+        assert_eq!(chunk.bytes.len(), len);
+        assert!(chunk.bytes.iter().all(|&byte| byte == expected));
+    }
+    truncate.set_len(3 * CHUNK_BYTES)?;
+    assert!(buffer.read_chunk(3 * CHUNK_BYTES).is_none());
+    buffer.store(3 * CHUNK_BYTES, &[4; 13])?;
+    let chunk = buffer.read_chunk(3 * CHUNK_BYTES).ok_or("missing repaired tail")?;
+    assert_eq!(chunk.bytes.as_slice(), &[4; 13]);
+    Ok(())
 }

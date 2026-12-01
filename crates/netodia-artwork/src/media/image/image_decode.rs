@@ -34,9 +34,12 @@ use std::borrow::Cow;
 use std::cell::RefCell;
 use std::path::Path;
 
-use fast_image_resize::{ResizeAlg, ResizeOptions, Resizer};
+use fast_image_resize::{
+    IntoImageView, IntoImageViewMut, PixelType, ResizeAlg, ResizeOptions, Resizer,
+};
 use image::{DynamicImage, GrayImage, RgbImage};
 use jpeg_decoder::PixelFormat;
+use slint::{Rgb8Pixel, SharedPixelBuffer};
 
 /// Re-exported so a call site picks a filter without naming the resampler crate, which is what
 /// keeps [`resize_rgb8`] the one place it is reachable from.
@@ -238,11 +241,39 @@ pub fn resize_rgb8_image(
     }
 
     let mut dst = RgbImage::new(width, height);
+    resample(source.as_ref(), &mut dst, filter)?;
+    Some(dst)
+}
+
+/// Resize directly into the pixels retained by the UI cache.
+pub fn resize_shared_rgb8(
+    source: &impl IntoImageView,
+    width: u32,
+    height: u32,
+    filter: FilterType,
+) -> Option<SharedPixelBuffer<Rgb8Pixel>> {
+    let mut pixels = SharedPixelBuffer::new(width, height);
+    let mut view = fast_image_resize::images::Image::from_slice_u8(
+        width,
+        height,
+        pixels.make_mut_bytes(),
+        PixelType::U8x3,
+    )
+    .ok()?;
+    resample(source, &mut view, filter)?;
+    Some(pixels)
+}
+
+fn resample(
+    source: &impl IntoImageView,
+    destination: &mut impl IntoImageViewMut,
+    filter: FilterType,
+) -> Option<()> {
     RESIZER
         .with_borrow_mut(|resizer| {
             let resized = resizer.resize(
-                source.as_ref(),
-                &mut dst,
+                source,
+                destination,
                 &ResizeOptions::new().resize_alg(ResizeAlg::Convolution(filter)),
             );
             if resizer.size_of_internal_buffers() > RESIZER_SCRATCH_CAP {
@@ -250,8 +281,7 @@ pub fn resize_rgb8_image(
             }
             resized
         })
-        .ok()?;
-    Some(dst)
+        .ok()
 }
 
 /// `source` as JPEG bytes at `quality`.

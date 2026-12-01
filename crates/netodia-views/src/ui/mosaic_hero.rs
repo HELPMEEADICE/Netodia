@@ -47,7 +47,7 @@ pub(crate) async fn compose_off_thread(
                 else {
                     return DetailPair::default();
                 };
-                pair_from_image(&image::DynamicImage::ImageRgb8(canvas), blur)
+                pair_from_image(image::DynamicImage::ImageRgb8(canvas), blur)
                     .map_or_else(DetailPair::default, Into::into)
             })
             .await
@@ -82,7 +82,7 @@ fn compose_hero_pair(paths: &[String], blur: Option<BlurSpec>) -> DetailPair {
     let Some(canvas) = compose_cover(&sources, COVER_SIZE) else {
         return DetailPair::default();
     };
-    pair_from_image(&image::DynamicImage::ImageRgb8(canvas), blur)
+    pair_from_image(image::DynamicImage::ImageRgb8(canvas), blur)
         .map_or_else(DetailPair::default, Into::into)
 }
 

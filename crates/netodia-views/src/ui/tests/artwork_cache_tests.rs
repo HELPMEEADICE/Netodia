@@ -58,7 +58,7 @@ fn neither_half_enlarges_a_small_source_and_the_band_keeps_its_aspect() {
         DynamicImage::ImageRgb8(image::ImageBuffer::from_pixel(96, 96, image::Rgb([90, 140, 210])));
     let spec = BlurSpec { height: 85, sigma: 8.0 };
 
-    let Some(pair) = pair_from_image(&source, Some(spec)) else {
+    let Some(pair) = pair_from_image(source, Some(spec)) else {
         unreachable!("a decoded source always resamples into the cover tile");
     };
 
@@ -91,7 +91,7 @@ fn a_specless_pair_keeps_the_seeds_and_skips_the_blur_and_the_brightness() {
         image::Rgb(if x < 32 { [200, 30, 40] } else { [30, 50, 200] })
     }));
 
-    let Some(pair) = pair_from_image(&source, None) else {
+    let Some(pair) = pair_from_image(source, None) else {
         unreachable!("a decoded source always resamples into the cover tile");
     };
 
@@ -116,7 +116,7 @@ fn the_brightness_comes_off_the_blur_and_the_seeds_off_the_sharp_downscale() {
         image::Rgb(if x < 56 && y < 56 { [255, 255, 255] } else { [0, 0, 0] })
     }));
 
-    let Some(pair) = pair_from_image(&source, Some(BlurSpec { height: BLUR_TARGET, sigma: 24.0 }))
+    let Some(pair) = pair_from_image(source, Some(BlurSpec { height: BLUR_TARGET, sigma: 24.0 }))
     else {
         unreachable!("a decoded source always resamples into the cover tile");
     };
