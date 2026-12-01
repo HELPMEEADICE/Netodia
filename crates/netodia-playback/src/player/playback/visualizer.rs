@@ -104,11 +104,6 @@ impl DeckRing {
         self.sources.load(Ordering::Acquire) > 0
     }
 
-    #[inline]
-    fn sample_at(ring: &[AtomicU32], cursor: usize) -> f32 {
-        f32::from_bits(ring[cursor % RING_CAP].load(Ordering::Relaxed))
-    }
-
     /// Write (or add) the most recent `out.len()` samples of this run into `out`, oldest first.
     /// Short history pads at the **front**, so the newest sample is always last and a deck that
     /// just started contributes its handful over silence — exactly what it gave the mixer.
@@ -123,15 +118,24 @@ impl DeckRing {
         let run = end.saturating_sub(self.valid_from.load(Ordering::Relaxed));
         let avail = out.len().min(RING_CAP).min(run);
         let (head, tail) = out.split_at_mut(out.len() - avail);
-        let start = end - avail;
-        if add {
-            for (i, slot) in tail.iter_mut().enumerate() {
-                *slot += Self::sample_at(ring, start + i);
-            }
-        } else {
+        let start = (end - avail) % RING_CAP;
+        let first = avail.min(RING_CAP - start);
+        let (left, right) = tail.split_at_mut(first);
+        if !add {
             head.fill(0.0);
-            for (i, slot) in tail.iter_mut().enumerate() {
-                *slot = Self::sample_at(ring, start + i);
+        }
+        // Each half is contiguous, including a snapshot spanning the end of the ring.
+        for (slots, cells) in [(left, &ring[start..start + first]), (right, &ring[..avail - first])]
+        {
+            let samples = cells.iter().map(|s| f32::from_bits(s.load(Ordering::Relaxed)));
+            if add {
+                for (slot, sample) in slots.iter_mut().zip(samples) {
+                    *slot += sample;
+                }
+            } else {
+                for (slot, sample) in slots.iter_mut().zip(samples) {
+                    *slot = sample;
+                }
             }
         }
     }

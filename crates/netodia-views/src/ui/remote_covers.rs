@@ -17,7 +17,7 @@ use tokio::sync::Semaphore;
 
 use netodia_artwork::media::image::image_decode::{
     FilterType, MAX_SOURCE_DIM, decode_memory_capped_to, large_decode_guard, memory_dimensions,
-    resize_rgb8,
+    resize_shared_rgb8,
 };
 
 const CACHE_CAP: NonZeroUsize = match NonZeroUsize::new(256) {
@@ -213,11 +213,7 @@ fn decode_thumbnail(bytes: &[u8], thumb_size: u32) -> Option<SharedPixelBuffer<R
         thumb_size,
         thumb_size,
     );
-    let thumbnail = resize_rgb8(&decoded, width, height, FilterType::Lanczos3)?;
-    let (width, height) = thumbnail.dimensions();
-    let mut buffer = SharedPixelBuffer::<Rgb8Pixel>::new(width, height);
-    buffer.make_mut_bytes().copy_from_slice(thumbnail.as_raw());
-    Some(buffer)
+    resize_shared_rgb8(&decoded.into_rgb8(), width, height, FilterType::Lanczos3)
 }
 
 #[cfg(test)]

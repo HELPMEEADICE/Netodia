@@ -1,5 +1,5 @@
 use super::{CHUNK_BYTES, RangeReader, listener_url, request, track_buffer};
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::net::{TcpListener, TcpStream};
 use std::time::{Duration, Instant};
 
@@ -116,6 +116,15 @@ fn parallel_segments_buffer_the_entire_track_for_a_reopened_reader() -> TestResu
         let mut received = Vec::new();
         reopened.read_to_end(&mut received)?;
         assert_eq!(received, body);
+
+        // The earliest chunks have fallen out of the decoder's 2 MiB hot cache.
+        // Both cursors must still seek independently with the server gone.
+        let mut sample = [0; 93];
+        for (cursor, start) in [(&mut reader, head - 7), (&mut reopened, 2 * head - 11)] {
+            cursor.seek(SeekFrom::Start(u64::try_from(start)?))?;
+            cursor.read_exact(&mut sample)?;
+            assert_eq!(sample, body[start..start + sample.len()]);
+        }
         Ok(())
     })
 }

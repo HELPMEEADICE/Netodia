@@ -13,6 +13,7 @@
 //! `slint::Image` being neither `Send` nor `Sync` and so unable to cross the `spawn_blocking`
 //! boundary the decode runs on.
 
+use std::borrow::Cow;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
@@ -27,7 +28,7 @@ use crate::ui::util::{BLUR_TARGET, COVER_SIZE, buffer_from_rgb};
 use netodia_artwork::media::image::decoded::Decoded;
 use netodia_artwork::media::image::image_decode::{
     FilterType, MAX_SOURCE_DIM, decode_capped_to, decode_memory_capped_to, fit_within,
-    large_decode_guard, memory_dimensions, resize_rgb8,
+    large_decode_guard, memory_dimensions, resize_rgb8_image, resize_shared_rgb8, source_pixels,
 };
 
 /// The blurred half's shape: [`BLUR_TARGET`] wide by `height`, softened at `sigma`. The
@@ -93,8 +94,8 @@ impl ArtworkCache {
     /// and blurred backdrop as [`Self::get_or_decode`]. The URL is the stable in-memory cache key;
     /// no file is created and no filesystem metadata is consulted.
     pub fn get_or_decode_memory(&self, source: &str, bytes: &[u8]) -> CachedArtwork {
-        let key = PathBuf::from(source);
-        if let Some(cached) = self.cache.lock().get(&key) {
+        let key = Path::new(source);
+        if let Some(cached) = self.cache.lock().get(key) {
             return cached.ready().cloned();
         }
 
@@ -104,8 +105,8 @@ impl ArtworkCache {
             .map(|(width, height)| u64::from(width) * u64::from(height))
             .and_then(large_decode_guard);
         let pair = decode_memory_capped_to(bytes, MAX_SOURCE_DIM, COVER_SIZE)
-            .and_then(|decoded| pair_from_image(&decoded, self.blur))?;
-        self.cache.lock().put(key, Decoded::Ready(pair.clone()));
+            .and_then(|decoded| pair_from_image(decoded, self.blur))?;
+        self.cache.lock().put(key.to_owned(), Decoded::Ready(pair.clone()));
         Some(pair)
     }
 
@@ -132,7 +133,8 @@ impl ArtworkCache {
 fn decode_artwork(path: &Path, blur_spec: Option<BlurSpec>) -> CachedArtwork {
     // `COVER_SIZE` rather than the blur band's target: both halves come off this one decode and
     // the tile is the larger of them, so it is what the source has to still cover.
-    pair_from_image(&decode_capped_to(path, MAX_SOURCE_DIM, COVER_SIZE).ok()?, blur_spec)
+    let _oversized = source_pixels(path).and_then(large_decode_guard);
+    pair_from_image(decode_capped_to(path, MAX_SOURCE_DIM, COVER_SIZE).ok()?, blur_spec)
 }
 
 /// Both halves plus the measurement, from an image already in hand.
@@ -144,13 +146,14 @@ fn decode_artwork(path: &Path, blur_spec: Option<BlurSpec>) -> CachedArtwork {
 /// make cheap the quantizer reads the cover tile already in hand and takes no brightness. The tile
 /// is the better sample besides, sharp and aspect-preserved where the band's buffer is squashed.
 pub(crate) fn pair_from_image(
-    decoded: &DynamicImage,
+    decoded: DynamicImage,
     blur_spec: Option<BlurSpec>,
 ) -> Option<ArtworkPair> {
     // Aspect-preserving, so a non-square cover keeps its ratio and the Slint side's
     // `image-fit: cover` crops it to the square tile.
     let (cover_w, cover_h) = fit_within(decoded.width(), decoded.height(), COVER_SIZE, COVER_SIZE);
-    let cover = buffer_from_rgb(&resize_rgb8(decoded, cover_w, cover_h, FilterType::Lanczos3)?);
+    let rgb = decoded.into_rgb8();
+    let cover = resize_shared_rgb8(&rgb, cover_w, cover_h, FilterType::Lanczos3)?;
 
     let Some(spec) = blur_spec else {
         let sample = BackdropSample::quantize(cover.as_bytes());
@@ -160,8 +163,8 @@ pub(crate) fn pair_from_image(
     // Downscale hard first, so the blur is cheap. The aspect distortion is deliberate — a square
     // cover squashed into a landscape band — and invisible once blurred and re-cropped;
     // `fast_blur`'s 3-pass box blur is indistinguishable from a true Gaussian here.
-    let (band_w, band_h) = fit_within(BLUR_TARGET, spec.height, decoded.width(), decoded.height());
-    let small = resize_rgb8(decoded, band_w, band_h, FilterType::Box)?;
+    let (band_w, band_h) = fit_within(BLUR_TARGET, spec.height, rgb.width(), rgb.height());
+    let small = resize_rgb8_image(Cow::Owned(rgb), band_w, band_h, FilterType::Box)?;
     let blur = buffer_from_rgb(&fast_blur(&small, spec.sigma));
 
     // Seeds off the sharp downscale, brightness off the blurred one — `BackdropSample::measure`

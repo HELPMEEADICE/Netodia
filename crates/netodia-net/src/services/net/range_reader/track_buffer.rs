@@ -1,3 +1,5 @@
+use std::fs::File;
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::ops::Range;
 use std::sync::{Arc, Mutex, Weak};
 
@@ -6,7 +8,7 @@ use reqwest::header::{ACCEPT_ENCODING, CONTENT_RANGE, ETAG, HeaderValue, IF_RANG
 use tokio::task::JoinHandle;
 
 use super::{
-    CHUNK_BYTES, CHUNK_SIZE, CachedMedia, MediaError, RECONNECT_DELAY, REQUEST_TIMEOUT, RangeChunk,
+    CHUNK_BYTES, CachedMedia, MediaError, RECONNECT_DELAY, REQUEST_TIMEOUT, RangeChunk,
     RangeReader, StatusCode, Storage, content_range, request_error,
 };
 
@@ -39,28 +41,64 @@ impl Drop for BufferTask {
 }
 
 pub(super) struct TrackBuffer {
-    // The original probe owns slot zero. Missing slots are still readable via the foreground.
-    chunks: Vec<Option<RangeChunk>>,
+    // Slot zero is the pinned probe. Publish other slots only after a complete write.
+    file: File,
+    present: Box<[bool]>,
     byte_len: u64,
     task: Weak<BufferTask>,
 }
 
 impl TrackBuffer {
-    pub(super) fn chunk(&self, position: u64) -> Option<&RangeChunk> {
-        self.chunks.get(chunk_index(position)?)?.as_ref()
+    pub(super) fn read_chunk(&mut self, position: u64) -> Option<RangeChunk> {
+        let index = chunk_index(position)?;
+        let present = self.present.get_mut(index)?;
+        if !*present {
+            return None;
+        }
+        let start = position / CHUNK_BYTES * CHUNK_BYTES;
+        let len = usize::try_from((self.byte_len - start).min(CHUNK_BYTES)).ok()?;
+        let mut bytes = vec![0; len];
+        if self
+            .file
+            .seek(SeekFrom::Start(start))
+            .and_then(|_| self.file.read_exact(&mut bytes))
+            .is_err()
+        {
+            // The file is a cache. A foreground miss can still recover from the CDN.
+            *present = false;
+            return None;
+        }
+        Some(RangeChunk { start, bytes: Arc::new(bytes) })
     }
 
-    pub(super) fn cache(&mut self, chunk: &RangeChunk) {
-        if chunk.start >= CHUNK_BYTES
-            && chunk.start < self.byte_len
-            && chunk.start.is_multiple_of(CHUNK_BYTES)
-            && chunk.bytes.len() as u64 == (self.byte_len - chunk.start).min(CHUNK_BYTES)
-            && let Some(slot) =
-                chunk_index(chunk.start).and_then(|index| self.chunks.get_mut(index))
-            && slot.is_none()
+    /// Keep only complete aligned chunks, including a possibly short final chunk. A short
+    /// foreground response is still served from the recent cache.
+    pub(super) fn store(&mut self, start: u64, bytes: &[u8]) -> io::Result<()> {
+        let end = start.saturating_add(bytes.len() as u64);
+        if start < CHUNK_BYTES
+            || !start.is_multiple_of(CHUNK_BYTES)
+            || end > self.byte_len
+            || (!end.is_multiple_of(CHUNK_BYTES) && end != self.byte_len)
+            || bytes.is_empty()
         {
-            *slot = Some(chunk.clone());
+            return Ok(());
         }
+        let first = usize::try_from(start / CHUNK_BYTES).map_err(io::Error::other)?;
+        let slots = &mut self.present[first..first + bytes.len().div_ceil(super::CHUNK_SIZE)];
+        // Preserve published bytes when a seek races the download, even if a write fails
+        // halfway through. An ordinary background segment is one contiguous write.
+        let mut offset = 0;
+        while let Some(gap) = slots[offset..].iter().position(|&ready| !ready) {
+            let lo = offset + gap;
+            let hi = slots[lo..].iter().position(|&ready| ready).map_or(slots.len(), |n| lo + n);
+            let from = lo * super::CHUNK_SIZE;
+            let to = (hi * super::CHUNK_SIZE).min(bytes.len());
+            self.file.seek(SeekFrom::Start(start + from as u64))?;
+            self.file.write_all(&bytes[from..to])?;
+            slots[lo..hi].fill(true);
+            offset = hi;
+        }
+        Ok(())
     }
 }
 
@@ -78,16 +116,20 @@ pub(super) fn start(reader: &RangeReader, client: reqwest::Client) -> Option<Arc
     {
         return None;
     }
-    let chunk_count = chunk_index(byte_len - 1)? + 1;
-    let buffer = media.track_buffer.get_or_insert_with(|| TrackBuffer {
-        chunks: vec![None; chunk_count],
-        byte_len,
-        task: Weak::new(),
-    });
+    if media.track_buffer.is_none() {
+        let chunk_count = chunk_index(byte_len - 1)? + 1;
+        media.track_buffer = Some(TrackBuffer {
+            file: tempfile::tempfile().ok()?,
+            present: vec![false; chunk_count].into_boxed_slice(),
+            byte_len,
+            task: Weak::new(),
+        });
+    }
+    let buffer = media.track_buffer.as_mut()?;
     if let Some(task) = buffer.task.upgrade().filter(|task| task.is_running()) {
         return Some(task);
     }
-    if buffer.chunks[1..].iter().all(Option::is_some) {
+    if buffer.present[1..].iter().all(|&ready| ready) {
         return None;
     }
 
@@ -133,7 +175,7 @@ impl Download {
     async fn fetch_and_cache(&self, segment: Range<u64>) -> Result<(), MediaError> {
         let Some(start) = self.first_missing(&segment) else { return Ok(()) };
         let end = segment.end - 1;
-        let bytes = match self.fetch(start, end).await {
+        let (start, bytes) = match self.fetch(start, end).await {
             Err(
                 MediaError::Transport
                 | MediaError::Timeout
@@ -141,12 +183,21 @@ impl Download {
             ) => {
                 tokio::time::sleep(RECONNECT_DELAY).await;
                 let Some(start) = self.first_missing(&segment) else { return Ok(()) };
-                return self.fetch(start, end).await.map(|bytes| self.cache(start, &bytes));
+                (start, self.fetch(start, end).await?)
             }
-            result => result?,
+            result => (start, result?),
         };
-        self.cache(start, &bytes);
-        Ok(())
+        let media = self.media.clone();
+        tokio::task::spawn_blocking(move || {
+            let Some(media) = media.upgrade() else { return Ok(()) };
+            let mut media = media.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(buffer) = &mut media.track_buffer {
+                buffer.store(start, &bytes).map_err(|_| MediaError::TemporaryFile)?;
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|_| MediaError::TemporaryFile)?
     }
 
     fn first_missing(&self, segment: &Range<u64>) -> Option<u64> {
@@ -154,7 +205,7 @@ impl Download {
         let media = media.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let buffer = media.track_buffer.as_ref()?;
         (chunk_index(segment.start)?..=chunk_index(segment.end - 1)?)
-            .find(|&index| buffer.chunks[index].is_none())
+            .find(|&index| !buffer.present[index])
             .and_then(|index| u64::try_from(index).ok())
             .map(|index| index * CHUNK_BYTES)
     }
@@ -190,18 +241,5 @@ impl Download {
             return Err(MediaError::Transport);
         }
         Ok(bytes)
-    }
-
-    fn cache(&self, start: u64, bytes: &[u8]) {
-        let Some(media) = self.media.upgrade() else { return };
-        let mut media = media.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let Some(buffer) = &mut media.track_buffer else { return };
-        let mut start = start;
-        for bytes in bytes.chunks(CHUNK_SIZE) {
-            if buffer.chunk(start).is_none() {
-                buffer.cache(&RangeChunk { start, bytes: Arc::from(bytes) });
-            }
-            start += CHUNK_BYTES;
-        }
     }
 }

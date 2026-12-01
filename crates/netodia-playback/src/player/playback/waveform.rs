@@ -93,17 +93,19 @@ pub fn columns_for_width(width: f32) -> usize {
 /// no crossing to find: silence, and a window sitting entirely on one side of the axis.
 #[must_use]
 pub fn find_trigger(samples: &[f32], search_len: usize) -> usize {
-    let mut armed = false;
-    let mut trigger = 0;
-    for (i, &sample) in samples.iter().take(search_len).enumerate() {
-        if sample < -TRIGGER_HYSTERESIS {
-            armed = true;
-        } else if armed && sample >= 0.0 {
-            trigger = i;
-            armed = false;
+    // Walking back only as far as the last qualified crossing usually costs a fraction
+    // of a period. Keep the earliest non-negative sample following the arming dip.
+    let mut crossing = None;
+    for (i, &sample) in samples.iter().take(search_len).enumerate().rev() {
+        if sample >= 0.0 {
+            crossing = Some(i);
+        } else if sample < -TRIGGER_HYSTERESIS
+            && let Some(index) = crossing
+        {
+            return index;
         }
     }
-    trigger
+    0
 }
 
 /// Reduce `src` to one [`Column`] per slot of `out`, oldest first. More slots than samples holds

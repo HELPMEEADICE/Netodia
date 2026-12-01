@@ -8,11 +8,11 @@ use async_compat::Compat;
 use slint::{ComponentHandle, Image, Rgb8Pixel, SharedPixelBuffer};
 
 use crate::ui::file_dialog;
-use crate::ui::util::{COVER_SIZE, buffer_from_rgb};
+use crate::ui::util::COVER_SIZE;
 use netodia_app::state::AppState;
 use netodia_artwork::media::image::image_decode::{
-    FilterType, MAX_SOURCE_DIM, decode_capped_to, fit_within, large_decode_guard, resize_rgb8,
-    source_pixels,
+    FilterType, MAX_SOURCE_DIM, decode_capped_to, fit_within, large_decode_guard,
+    resize_shared_rgb8, source_pixels,
 };
 use netodia_core::entities::tags::ArtworkEdit;
 use netodia_ui::{AppWindow, TagEditor};
@@ -98,6 +98,5 @@ pub(super) fn decode_cover_preview(path: &Path) -> Option<SharedPixelBuffer<Rgb8
     // it crisp on HiDPI while staying a small bounded buffer.
     let decoded = decode_capped_to(path, MAX_SOURCE_DIM, COVER_SIZE).ok()?;
     let (width, height) = fit_within(decoded.width(), decoded.height(), COVER_SIZE, COVER_SIZE);
-    let rgb = resize_rgb8(&decoded, width, height, FilterType::Box)?;
-    Some(buffer_from_rgb(&rgb))
+    resize_shared_rgb8(&decoded.into_rgb8(), width, height, FilterType::Box)
 }
