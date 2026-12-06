@@ -80,12 +80,12 @@ impl Frames {
         hash.finish()
     }
 
-    fn playlist_cover_top(&self) -> usize {
+    fn playlist_cover_top(&self) -> Result<usize, &'static str> {
         self.pixels
             .as_slice()
             .chunks_exact(WIDTH as usize)
             .position(|row| row.contains(&COVER_COLOR))
-            .expect("the cached playlist cover must stay visible")
+            .ok_or("the cached playlist cover must stay visible")
     }
 }
 
@@ -177,25 +177,25 @@ fn cloud_playlist_status_makes_room_above_cached_cards() -> Result<(), Box<dyn E
     }])));
     playlists.set_total_count(1);
     frames.settle();
-    let idle_top = frames.playlist_cover_top();
+    let idle_top = frames.playlist_cover_top()?;
 
     playlists.set_cloud_loading(true);
     frames.advance(16);
-    assert!(frames.playlist_cover_top() > idle_top, "loading must move the cached grid down");
+    assert!(frames.playlist_cover_top()? > idle_top, "loading must move the cached grid down");
 
     playlists.set_cloud_loading(false);
     playlists.set_cloud_error("Connection lost".into());
     frames.advance(16);
-    let error_top = frames.playlist_cover_top();
+    let error_top = frames.playlist_cover_top()?;
     assert!(error_top > idle_top, "the error and retry must make room above the cached grid");
 
     playlists.set_cloud_error("Connection to the music service was lost. ".repeat(12).into());
     frames.advance(16);
-    assert!(frames.playlist_cover_top() > error_top, "wrapped errors need extra space");
+    assert!(frames.playlist_cover_top()? > error_top, "wrapped errors need extra space");
 
     playlists.set_cloud_error("".into());
     frames.advance(16);
-    assert_eq!(frames.playlist_cover_top(), idle_top, "clearing the status must restore the grid");
+    assert_eq!(frames.playlist_cover_top()?, idle_top, "clearing the status must restore the grid");
     ui.hide()?;
     Ok(())
 }
