@@ -1,5 +1,4 @@
-//! Exercise the compiled overlay with a deterministic clock and real rendered frames. In
-//! particular, a stopped timer in conditional content used to leave the second visit compact.
+//! Exercise cloud view transitions and layout with a deterministic clock and rendered frames.
 
 use std::cell::Cell;
 use std::collections::hash_map::DefaultHasher;
@@ -8,13 +7,17 @@ use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 use std::time::Duration;
 
-use netodia_ui::{AppWindow, CloudEntityDetail, Nav};
+use netodia_ui::{AppWindow, CloudEntityDetail, Nav, PlaylistGridRow, PlaylistRow, Playlists};
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::{Platform, WindowAdapter};
-use slint::{ComponentHandle, PhysicalSize, PlatformError, Rgb8Pixel, SharedPixelBuffer};
+use slint::{
+    ComponentHandle, Image, ModelRc, PhysicalSize, PlatformError, Rgb8Pixel, SharedPixelBuffer,
+    VecModel,
+};
 
 const WIDTH: u32 = 1000;
 const HEIGHT: u32 = 700;
+const COVER_COLOR: Rgb8Pixel = Rgb8Pixel { r: 255, g: 0, b: 255 };
 
 struct TestPlatform {
     window: Rc<MinimalSoftwareWindow>,
@@ -38,6 +41,20 @@ struct Frames {
 }
 
 impl Frames {
+    fn mount(section: i32) -> Result<(AppWindow, Self), Box<dyn Error>> {
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        let elapsed = Rc::new(Cell::new(Duration::ZERO));
+        slint::platform::set_platform(Box::new(TestPlatform {
+            window: window.clone(),
+            elapsed: elapsed.clone(),
+        }))?;
+        let ui = AppWindow::new()?;
+        ui.global::<Nav>().set_selected_index(section);
+        window.set_size(PhysicalSize::new(WIDTH, HEIGHT));
+        ui.show()?;
+        Ok((ui, Self { window, elapsed, pixels: SharedPixelBuffer::new(WIDTH, HEIGHT) }))
+    }
+
     fn advance(&mut self, milliseconds: u64) {
         self.elapsed.set(self.elapsed.get() + Duration::from_millis(milliseconds));
         slint::platform::update_timers_and_animations();
@@ -62,21 +79,19 @@ impl Frames {
         }
         hash.finish()
     }
+
+    fn playlist_cover_top(&self) -> usize {
+        self.pixels
+            .as_slice()
+            .chunks_exact(WIDTH as usize)
+            .position(|row| row.contains(&COVER_COLOR))
+            .expect("the cached playlist cover must stay visible")
+    }
 }
 
 #[test]
 fn cloud_detail_reopens_and_reverses_without_losing_its_header() -> Result<(), Box<dyn Error>> {
-    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-    let elapsed = Rc::new(Cell::new(Duration::ZERO));
-    slint::platform::set_platform(Box::new(TestPlatform {
-        window: window.clone(),
-        elapsed: elapsed.clone(),
-    }))?;
-    let ui = AppWindow::new()?;
-    ui.global::<Nav>().set_selected_index(2);
-    window.set_size(PhysicalSize::new(WIDTH, HEIGHT));
-    ui.show()?;
-    let mut frames = Frames { window, elapsed, pixels: SharedPixelBuffer::new(WIDTH, HEIGHT) };
+    let (ui, mut frames) = Frames::mount(2)?;
     frames.settle();
 
     let detail = ui.global::<CloudEntityDetail>();
@@ -138,6 +153,49 @@ fn cloud_detail_reopens_and_reverses_without_losing_its_header() -> Result<(), B
     detail.set_open(true);
     frames.settle();
     assert_eq!(frames.header(), expanded, "a cancelled entrance must not break the next visit");
+    ui.hide()?;
+    Ok(())
+}
+
+#[test]
+fn cloud_playlist_status_makes_room_above_cached_cards() -> Result<(), Box<dyn Error>> {
+    let (ui, mut frames) = Frames::mount(3)?;
+    let playlists = ui.global::<Playlists>();
+    let mut pixels = SharedPixelBuffer::new(8, 8);
+    pixels.make_mut_slice().fill(COVER_COLOR);
+    let cover = Image::from_rgb8(pixels);
+    playlists.on_request_cover(move |_, _| cover.clone());
+    let row = PlaylistRow {
+        id: 1,
+        remote_id: "1".into(),
+        name: "Cached playlist".into(),
+        artwork_path: "cached-cover".into(),
+        ..PlaylistRow::default()
+    };
+    playlists.set_grid_rows(ModelRc::new(VecModel::from(vec![PlaylistGridRow {
+        playlists: ModelRc::new(VecModel::from(vec![row])),
+    }])));
+    playlists.set_total_count(1);
+    frames.settle();
+    let idle_top = frames.playlist_cover_top();
+
+    playlists.set_cloud_loading(true);
+    frames.advance(16);
+    assert!(frames.playlist_cover_top() > idle_top, "loading must move the cached grid down");
+
+    playlists.set_cloud_loading(false);
+    playlists.set_cloud_error("Connection lost".into());
+    frames.advance(16);
+    let error_top = frames.playlist_cover_top();
+    assert!(error_top > idle_top, "the error and retry must make room above the cached grid");
+
+    playlists.set_cloud_error("Connection to the music service was lost. ".repeat(12).into());
+    frames.advance(16);
+    assert!(frames.playlist_cover_top() > error_top, "wrapped errors need extra space");
+
+    playlists.set_cloud_error("".into());
+    frames.advance(16);
+    assert_eq!(frames.playlist_cover_top(), idle_top, "clearing the status must restore the grid");
     ui.hide()?;
     Ok(())
 }
