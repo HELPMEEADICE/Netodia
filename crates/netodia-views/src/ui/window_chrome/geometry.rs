@@ -569,10 +569,10 @@ fn dim_i32(v: u32) -> i32 {
 /// No-op on Wayland, where `outer_position()` errors and the compositor never places a
 /// window off-screen, and while maximized, the WM remapping those itself.
 pub fn ensure_on_screen(w: &WinitWindow, reading: WindowReading) {
+    static DONE: Once = Once::new();
     if reading.is_minimized() {
         return;
     }
-    static DONE: Once = Once::new();
     let mut first = false;
     DONE.call_once(|| first = true);
     if !first {
