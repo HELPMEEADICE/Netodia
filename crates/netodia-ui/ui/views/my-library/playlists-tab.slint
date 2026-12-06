@@ -14,7 +14,9 @@ export component MyLibraryPlaylistsTab inherits Rectangle {
     in property <length> card-h;
     in property <length> row-h;
     in property <length> gap;
-    property <length> entries-height: Playlists.category == 2 ? 172px : 0px;
+    private property <length> entries-height: Playlists.category == 2 ? 172px : 0px;
+    private property <bool> show-status: Playlists.category != 3
+        && (Playlists.cloud-loading || Playlists.cloud-error != "");
 
     if Playlists.category == 2: VerticalLayout {
         x: Theme.pad-lg;
@@ -42,10 +44,37 @@ export component MyLibraryPlaylistsTab inherits Rectangle {
 
     if Playlists.category == 3: RoamingTab { width: 100%; height: 100%; }
 
-    grid := PlaylistGrid {
+    // Refresh failures can leave cached playlists on screen. Reserve space above the grid
+    // for the status, including wrapped errors and the retry button.
+    status := VerticalLayout {
+        x: Theme.pad-lg;
         y: root.entries-height + Theme.pad-md;
+        width: max(0px, parent.width - 2 * Theme.pad-lg - Theme.scrollbar-slot);
+        height: root.show-status ? self.preferred-height : 0px;
+        spacing: Theme.pad-md;
+        padding-bottom: root.show-status ? Theme.pad-md : 0px;
+
+        if root.show-status: Text {
+            text: Playlists.cloud-loading ? @tr("Loading…") : Playlists.cloud-error;
+            color: Theme.subtext0;
+            wrap: word-wrap;
+        }
+        if root.show-status && !Playlists.cloud-loading: ActionPill {
+            PillButton {
+                icon: "refresh";
+                text: @tr("Retry");
+                clicked => {
+                    if (Playlists.retry-special >= 0) { Playlists.open-special(Playlists.retry-special); }
+                    else { Playlists.retry-cloud(); }
+                }
+            }
+        }
+    }
+
+    grid := PlaylistGrid {
+        y: status.y + status.height;
         width: 100%;
-        height: max(0px, parent.height - root.entries-height - Theme.pad-md);
+        height: max(0px, parent.height - self.y);
         visible: Playlists.category != 3;
         rows: Playlists.grid-rows;
         card-width: root.card-w;
@@ -64,35 +93,6 @@ export component MyLibraryPlaylistsTab inherits Rectangle {
         request-cover(p, g) => { Playlists.request-cover(p, g) }
     }
 
-    if Playlists.cloud-loading && Playlists.category != 3: Text {
-        x: Theme.pad-lg;
-        y: root.entries-height + Theme.pad-lg;
-        text: @tr("Loading…");
-        color: Theme.subtext0;
-    }
-
-    if Playlists.cloud-error != "" && Playlists.category != 3: VerticalLayout {
-        x: Theme.pad-lg;
-        y: root.entries-height + Theme.pad-lg;
-        width: parent.width - 2 * Theme.pad-lg;
-        spacing: Theme.pad-md;
-        Text {
-            text: Playlists.cloud-error;
-            color: Theme.subtext0;
-            wrap: word-wrap;
-        }
-        ActionPill {
-            PillButton {
-                icon: "refresh";
-                text: @tr("Retry");
-                clicked => {
-                    if (Playlists.retry-special >= 0) { Playlists.open-special(Playlists.retry-special); }
-                    else { Playlists.retry-cloud(); }
-                }
-            }
-        }
-    }
-
     if !Playlists.cloud-loading && Playlists.cloud-error == ""
         && Playlists.total-count == 0 && Playlists.category != 3: GridEmptyState {
         y: root.entries-height;
@@ -105,9 +105,9 @@ export component MyLibraryPlaylistsTab inherits Rectangle {
     OverlayScrollbar {
         horizontal: false;
         x: parent.width - self.width;
-        y: root.entries-height + Theme.pad-md;
+        y: grid.y;
         width: Theme.scrollbar-slot;
-        height: max(0px, parent.height - root.entries-height - Theme.pad-md);
+        height: grid.height;
         visible: Playlists.category != 3;
         visible-size: grid.v-visible-height;
         content-size: grid.v-viewport-height;
