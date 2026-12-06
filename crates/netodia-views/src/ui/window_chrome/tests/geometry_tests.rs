@@ -57,26 +57,19 @@ fn a_client_that_shrank_when_the_frame_went_never_wraps() {
     assert_allowance(frame, 0.0, 0.0);
 }
 
-// The Win32 reading of a minimized window, which neither caller may take as geometry.
-#[test]
-fn an_empty_client_is_a_minimized_window() {
-    assert!(
-        is_minimized_client(WinitPhysicalSize::new(0, 0)),
-        "a minimized window's empty client would be recorded as the size to restore"
-    );
-}
-
-// Either axis on its own, so the check can't narrow to both without failing here.
 #[test]
 fn a_client_empty_on_one_axis_is_a_minimized_window() {
-    assert!(
-        is_minimized_client(WinitPhysicalSize::new(0, 600)),
-        "a client with no width describes no window to restore"
-    );
-    assert!(
-        is_minimized_client(WinitPhysicalSize::new(800, 0)),
-        "a client with no height describes no window to restore"
-    );
+    assert!(framing(true, WinitPhysicalSize::new(0, 600), 1.0).is_minimized());
+    assert!(framing(true, WinitPhysicalSize::new(800, 0), 1.0).is_minimized());
+}
+
+#[test]
+fn a_native_minimize_invalidates_geometry_even_with_a_nonempty_client() {
+    let reading =
+        WindowReading { minimized: true, ..framing(false, WinitPhysicalSize::new(160, 31), 1.0) };
+
+    assert!(reading.is_minimized());
+    assert!(measurable_client(reading).is_none());
 }
 
 /// Either term alone has to withhold the client, and the decoration is deliberately not a term:
@@ -99,7 +92,7 @@ fn only_a_restored_window_is_one_to_measure() {
         (false, true, MINIMIZED, None),
     ];
     for (decorated, maximized, client, measurable) in table {
-        let reading = WindowReading { client, scale: 1.0, maximized, decorated };
+        let reading = WindowReading { maximized, ..framing(decorated, client, 1.0) };
         assert_eq!(
             measurable_client(reading),
             measurable,
@@ -112,14 +105,14 @@ fn only_a_restored_window_is_one_to_measure() {
 #[test]
 fn a_one_pixel_client_is_a_live_window() {
     assert!(
-        !is_minimized_client(WinitPhysicalSize::new(1, 1)),
+        !framing(true, WinitPhysicalSize::new(1, 1), 1.0).is_minimized(),
         "a live window read as minimized would stop recording its geometry"
     );
 }
 
 /// A reading, for the step walks below.
 fn framing(decorated: bool, client: WinitPhysicalSize<u32>, scale: f64) -> WindowReading {
-    WindowReading { client, scale, maximized: false, decorated }
+    WindowReading { client, scale, maximized: false, minimized: false, decorated }
 }
 
 /// A decoration change the reading under test could plausibly be the OS answering.
@@ -263,14 +256,12 @@ fn the_decoration_change_reaches_the_step_that_needs_it() {
     );
 }
 
-/// Win32 minimizes to an empty client at −32000, −32000 and clears the maximized flag, so a
-/// window closed from the taskbar persisted all of it and relaunched un-maximized, clamped and
-/// re-centred. A source walk because the reading needs a live, minimized window: the guard has to
-/// return before the mirror is touched, the maximized flag being written under the same lock.
+/// Win32 can report a temporary client size, parked position and cleared maximized flag on
+/// minimize. The guard has to return before the mirror is touched.
 #[test]
 fn a_minimized_window_records_nothing() {
     const FN: &str = "pub fn record";
-    const GUARD: &str = "if is_minimized_client(";
+    const GUARD: &str = "if reading.is_minimized()";
     const MIRROR_WRITE: &str = "live().lock()";
     let code = geometry_source();
     let body = block_after(&code, FN);
@@ -373,6 +364,41 @@ fn assert_placement_size(got: Placement, width: f64, height: f64) {
         got.geom.width,
         got.geom.height
     );
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn a_saved_minimized_rect_recovers_the_full_player() {
+    // Win32 parking coordinates at 125% display scaling.
+    let parked = PersistedGeometry { x: -25_600.0, y: -25_600.0, ..sized(160.0, 31.0) };
+    let floor = LogicalSize::new(350.0, 90.0);
+    let fallback = reading_env(PersistedGeometry::fallback);
+    let restored = reading_env(|| recover_minimized_geometry(parked, None, floor));
+    assert_eq!(restored.width.to_bits(), fallback.width.to_bits());
+    assert_eq!(restored.height.to_bits(), fallback.height.to_bits());
+    assert_eq!(restored.x.to_bits(), fallback.x.to_bits());
+    assert_eq!(restored.y.to_bits(), fallback.y.to_bits());
+
+    let full_player = FullPlayerGeometry {
+        width: 900.0,
+        height: 600.0,
+        position: Some(WindowPosition { x: -1000.0, y: 50.0 }),
+    };
+    let restored = reading_env(|| recover_minimized_geometry(parked, Some(full_player), floor));
+    let (size, position) = logical_placement(restored, MIN_FULL_PLAYER);
+    assert_logical_size(size, 900.0, 600.0);
+    assert_eq!(position, LogicalPosition::new(-1000.0, 50.0));
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn a_saved_miniplayer_on_a_monitor_with_negative_coordinates_keeps_its_size() {
+    let miniplayer = PersistedGeometry { x: -8000.0, y: -8000.0, ..sized(400.0, 120.0) };
+    let floor = LogicalSize::new(350.0, 90.0);
+    let restored = recover_minimized_geometry(miniplayer, None, floor);
+    let (size, position) = logical_placement(restored, floor);
+    assert_logical_size(size, 400.0, 120.0);
+    assert_eq!(position, LogicalPosition::new(-8000.0, -8000.0));
 }
 
 // Each axis alone, or a hand-edited hold of normal width and no height restores unusable.

@@ -87,6 +87,7 @@ impl PersistedGeometry {
 pub fn restore(app: &AppWindow, geom: PersistedGeometry, full_player: Option<FullPlayerGeometry>) {
     let mini = app.global::<MiniPlayer>();
     let floor = LogicalSize::new(mini.get_window_min_width(), mini.get_window_min_height());
+    let geom = recover_minimized_geometry(geom, full_player, floor);
     let (size, position) = logical_placement(geom, floor);
     let window = app.window();
     window.set_size(size);
@@ -101,6 +102,33 @@ pub fn restore(app: &AppWindow, geom: PersistedGeometry, full_player: Option<Ful
     app.invoke_adopt_restored_size();
     let opens_as_miniplayer = app.invoke_miniplayer_mounted();
     *held().lock() = hold_at_launch(full_player, opens_as_miniplayer);
+}
+
+/// Recover an undersized Win32 minimize rectangle saved by an older version.
+fn recover_minimized_geometry(
+    geom: PersistedGeometry,
+    full_player: Option<FullPlayerGeometry>,
+    floor: LogicalSize,
+) -> PersistedGeometry {
+    // The parking coordinates (-32000, -32000) were saved in logical pixels.
+    // Allow for display scaling up to 500%.
+    let parked = geom.x <= -6_400.0 && geom.x.to_bits() == geom.y.to_bits();
+    let undersized = geom.width < f64::from(floor.width) || geom.height < f64::from(floor.height);
+    if cfg!(target_os = "windows") && parked && undersized {
+        let fallback = PersistedGeometry::fallback();
+        let restored = full_player.map_or(fallback, |full| {
+            let pos = full.position.unwrap_or(WindowPosition { x: fallback.x, y: fallback.y });
+            PersistedGeometry {
+                width: full.width.max(f64::from(MIN_FULL_PLAYER.width)),
+                height: full.height.max(f64::from(MIN_FULL_PLAYER.height)),
+                x: pos.x,
+                y: pos.y,
+                ..fallback
+            }
+        });
+        return PersistedGeometry { maximized: geom.maximized, ..restored };
+    }
+    geom
 }
 
 /// The hold a launch starts with, the full player saved beside a miniplayer close if there is one.
@@ -261,6 +289,7 @@ pub struct WindowReading {
     client: WinitPhysicalSize<u32>,
     scale: f64,
     maximized: bool,
+    minimized: bool,
     decorated: bool,
 }
 
@@ -270,6 +299,9 @@ impl WindowReading {
             client: w.inner_size(),
             scale: w.scale_factor(),
             maximized: w.is_maximized(),
+            // Win32 can give a minimized window a nonempty client area. Keep the native
+            // check Windows-only, since it would add a round trip on each move/resize on X11.
+            minimized: cfg!(target_os = "windows") && w.is_minimized() == Some(true),
             decorated: w.is_decorated(),
         }
     }
@@ -277,20 +309,23 @@ impl WindowReading {
     pub fn is_maximized(self) -> bool {
         self.maximized
     }
+
+    fn is_minimized(self) -> bool {
+        self.minimized || self.client.width == 0 || self.client.height == 0
+    }
 }
 
 /// Update the live mirror from the current winit window state, called by the `Resized` and
 /// `Moved` handlers while the winit window is still alive.
 ///
 /// Skips everything while minimized, the maximized flag included: winit clears it on a Win32
-/// minimize, so closing from the taskbar would otherwise persist an un-maximized, empty rect at
-/// the parked position, which the next launch can only clamp and re-centre.
+/// minimize, so exiting while minimized would otherwise persist the temporary size and position.
 ///
 /// Skips size and position while maximized: winit's `inner_size` there is the maximized
 /// screen size, and persisting it would clobber the user's real restore geometry. The
 /// `maximized` flag itself is still recorded.
 pub fn record(w: &WinitWindow, reading: WindowReading) {
-    if is_minimized_client(reading.client) {
+    if reading.is_minimized() {
         return;
     }
     let WindowReading { client, scale, maximized, .. } = reading;
@@ -458,16 +493,8 @@ pub fn frame_margins(_: &WinitWindow, _: WindowReading) -> Option<WinitLogicalIn
 /// `None` while maximized, where a WM may strip the frame without the window ever learning it lost
 /// one; and while minimized, the client then describing no window to measure.
 fn measurable_client(reading: WindowReading) -> Option<WinitPhysicalSize<u32>> {
-    let measurable = !reading.maximized && !is_minimized_client(reading.client);
+    let measurable = !reading.maximized && !reading.is_minimized();
     measurable.then_some(reading.client)
-}
-
-/// Whether a client size is Win32's reading of a minimized window: empty, inside a small outer
-/// rect parked at −32000, −32000, so nothing measured off it describes the window the user will
-/// restore. Read off the size rather than asked of `is_minimized`, which costs X11 a round trip
-/// on every resize and move event these run for.
-fn is_minimized_client(client: WinitPhysicalSize<u32>) -> bool {
-    client.width == 0 || client.height == 0
 }
 
 /// What the frame between a framed client and the bare one that replaced it was worth, in logical
@@ -543,6 +570,9 @@ fn dim_i32(v: u32) -> i32 {
 /// window off-screen, and while maximized, the WM remapping those itself.
 pub fn ensure_on_screen(w: &WinitWindow, reading: WindowReading) {
     static DONE: Once = Once::new();
+    if reading.is_minimized() {
+        return;
+    }
     let mut first = false;
     DONE.call_once(|| first = true);
     if !first {
