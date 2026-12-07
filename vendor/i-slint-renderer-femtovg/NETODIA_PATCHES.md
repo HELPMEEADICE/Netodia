@@ -14,6 +14,9 @@ The six embedded faces total 18,286,304 bytes. This removes their duplicate heap
 buffers; it does not remove resident executable pages, font metadata, glyph
 atlases or graphics driver allocations. The whole-process saving must be measured.
 
-Remove this directory and its root manifest patch once the upstream renderer
-registers static fonts without copying. The upstream `Cargo.toml` is the registry's
-normalized manifest so this patch introduces no dependency changes.
+The visualizer obtains a passive, per-window frame counter through `frame_counter`. It increments
+where the renderer would call `BeforeRendering`, without issuing the separate clear-pass flush or
+occupying the notification slot used by applications that issue their own graphics commands.
+
+The upstream `Cargo.toml` is the registry's normalized manifest. These patches do not change the
+renderer crate's dependencies.

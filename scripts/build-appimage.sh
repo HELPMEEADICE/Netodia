@@ -102,6 +102,13 @@ mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/share/applications" "$APPDIR/usr/share/i
 cp "$BINARY" "$APPDIR/usr/bin/Netodia"
 chmod +x "$APPDIR/usr/bin/Netodia"
 
+# The pinned linuxdeploy bundles a strip that predates packed ELF relocations.
+# Strip the staged executable with the host tool before linuxdeploy copies dependencies.
+if [[ ! -v NO_STRIP ]] && readelf -d "$APPDIR/usr/bin/Netodia" | grep -F '(RELR)' >/dev/null; then
+  strip "$APPDIR/usr/bin/Netodia"
+  export NO_STRIP=1
+fi
+
 # Install the supplied logo at its hicolor size and pass it to linuxdeploy
 # for the AppImage launcher metadata.
 cp "$REPO_ROOT/assets/icons/netodia.png" "$APPDIR/usr/share/icons/hicolor/256x256/apps/netodia.png"

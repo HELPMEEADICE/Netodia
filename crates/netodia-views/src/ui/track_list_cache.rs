@@ -25,6 +25,7 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use futures_util::{Stream, TryStreamExt};
 use parking_lot::Mutex;
 
 use crate::ui::row_match::{self, Needle};
@@ -32,6 +33,7 @@ use crate::ui::track_sort::{self, TrackSortFields};
 use crate::ui::tracks::to_slint_track_list_row;
 use crate::ui::util::{StringPool, len_as_i32};
 use netodia_core::entities::track::{TrackListRow as RsTrackListRow, TrackSummary};
+use netodia_core::error::AppResult;
 use netodia_ui::TrackListRow as UiTrackListRow;
 
 /// Pre-folded text columns for filtering: one packed `Box<str>` of
@@ -284,6 +286,31 @@ impl TrackListCache {
         self.install(display, search, sort, order);
     }
 
+    /// Convert the Songs tab's rows as `SQLite` yields them. Publish the new cache only after
+    /// the query completes, so a failed or cancelled fetch leaves the old rows available.
+    pub async fn store_stream(
+        &self,
+        mut rows: impl Stream<Item = AppResult<RsTrackListRow>> + Unpin + Send,
+        field: &str,
+        dir: &str,
+    ) -> AppResult<()> {
+        let mut converted = TrackRows::with_capacity(0);
+        while let Some(row) = rows.try_next().await? {
+            converted.push(row);
+        }
+        drop(rows);
+        let TrackRows { mut display, mut search, mut sort, pool } = converted;
+        drop(pool);
+        // No exact capacity was available while reading the query. Trim before retaining the
+        // cache so growth past a power of two does not leave three oversized buffers resident.
+        display.shrink_to_fit();
+        search.shrink_to_fit();
+        sort.shrink_to_fit();
+        let order = compute_order(&display, &sort, field, dir);
+        self.install(display, search, sort, order);
+        Ok(())
+    }
+
     /// [`Self::store`] for a caller that has already computed the display permutation.
     /// Favorites needs it: its cover prewarm walks the list in display order and has to run
     /// *before* the section guards allow the store, so re-deriving here would sort the set
@@ -402,30 +429,44 @@ impl TrackListCache {
     }
 }
 
-/// Convert DB rows into the three aligned vectors the cache holds.
-///
-/// Takes the `Vec` **by value and consumes it**: each DB row's `String`s are freed as its
-/// converted row is built, so the peak never holds two full copies of the library's text.
-/// Collecting from a borrow would, and that peak is the app's largest allocation.
+/// Consume the input rows so their strings can be released as each converted row is built.
 fn convert(
     rows: Vec<RsTrackListRow>,
 ) -> (Vec<UiTrackListRow>, Vec<RowSearchKey>, Vec<TrackSortKey>) {
-    let n = rows.len();
-    let mut display = Vec::with_capacity(n);
-    let mut search = Vec::with_capacity(n);
-    let mut sort = Vec::with_capacity(n);
-    let mut pool = StringPool::default();
-
+    let mut converted = TrackRows::with_capacity(rows.len());
     for row in rows {
-        search.push(RowSearchKey::from_row(&row));
-        sort.push(TrackSortKey {
+        converted.push(row);
+    }
+    (converted.display, converted.search, converted.sort)
+}
+
+/// Build the three aligned cache vectors with one string pool for the whole result.
+struct TrackRows {
+    display: Vec<UiTrackListRow>,
+    search: Vec<RowSearchKey>,
+    sort: Vec<TrackSortKey>,
+    pool: StringPool,
+}
+
+impl TrackRows {
+    fn with_capacity(rows: usize) -> Self {
+        Self {
+            display: Vec::with_capacity(rows),
+            search: Vec::with_capacity(rows),
+            sort: Vec::with_capacity(rows),
+            pool: StringPool::default(),
+        }
+    }
+
+    fn push(&mut self, mut row: RsTrackListRow) {
+        self.search.push(RowSearchKey::from_row(&row));
+        self.sort.push(TrackSortKey {
             id: row.id,
             disc: row.disc(),
-            sort_key: row.sort_key.as_deref().unwrap_or("").into(),
+            sort_key: row.sort_key.take().unwrap_or_default().into_boxed_str(),
         });
-        display.push(to_slint_track_list_row(&row, &mut pool));
+        self.display.push(to_slint_track_list_row(&row, &mut self.pool));
     }
-    (display, search, sort)
 }
 
 /// Zip the two parallel vectors into borrowing views for the shared comparator, so the

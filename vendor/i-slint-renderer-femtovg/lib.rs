@@ -76,6 +76,42 @@ pub trait GraphicsBackend {
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>>;
 }
 
+type FrameCount = Cell<Option<u64>>;
+
+thread_local! {
+    // Slint's renderer trait does not expose the concrete renderer. Keep this lookup weak so
+    // observing frames does not prolong the lifetime of the window or its graphics context.
+    static WINDOW_FRAME_COUNTS: RefCell<Vec<(Weak<dyn WindowAdapter>, Weak<FrameCount>)>> =
+        const { RefCell::new(Vec::new()) };
+}
+
+/// Counts frames drawn by one window's FemtoVG renderer on the event-loop thread.
+pub struct FrameCounter(Rc<FrameCount>);
+
+impl FrameCounter {
+    /// Read the current count. Only meaningful relative to an earlier read of this counter.
+    pub fn get(&self) -> u64 {
+        self.0.get().unwrap_or_default()
+    }
+}
+
+/// Start counting draws of this window without installing a graphics rendering notifier.
+///
+/// Other renderers return `None`. Calling again for the same renderer preserves the count.
+pub fn frame_counter(window: &i_slint_core::api::Window) -> Option<FrameCounter> {
+    let window = Rc::downgrade(&WindowInner::from_pub(window).window_adapter());
+    let count = WINDOW_FRAME_COUNTS.with_borrow(|counts| {
+        counts
+            .iter()
+            .find(|(candidate, _)| Weak::ptr_eq(candidate, &window))
+            .and_then(|(_, count)| count.upgrade())
+    })?;
+    if count.get().is_none() {
+        count.set(Some(0));
+    }
+    Some(FrameCounter(count))
+}
+
 /// Use the FemtoVG renderer when implementing a custom Slint platform where you deliver events to
 /// Slint and want the scene to be rendered using OpenGL. The rendering is done using the [FemtoVG](https://github.com/femtovg/femtovg)
 /// library.
@@ -88,6 +124,7 @@ pub struct FemtoVGRenderer<B: GraphicsBackend> {
     text_layout_cache: sharedparley::TextLayoutCache,
     rendering_metrics_collector: RefCell<Option<Rc<RenderingMetricsCollector>>>,
     rendering_first_time: Cell<bool>,
+    frame_count: Rc<FrameCount>,
     // Last field, so that it's dropped last and for example the OpenGL context exists and is current when destroying the FemtoVG canvas
     graphics_backend: B,
 }
@@ -104,6 +141,7 @@ impl<B: GraphicsBackend> FemtoVGRenderer<B> {
             text_layout_cache: Default::default(),
             rendering_metrics_collector: Default::default(),
             rendering_first_time: Cell::new(true),
+            frame_count: Default::default(),
             graphics_backend,
         }
     }
@@ -190,6 +228,10 @@ impl<B: GraphicsBackend> FemtoVGRenderer<B> {
                     femtovg_canvas.reset();
                     femtovg_canvas.rotate(rotation_angle_degrees.to_radians());
                     femtovg_canvas.translate(translation.0, translation.1);
+                }
+
+                if let Some(count) = self.frame_count.get() {
+                    self.frame_count.set(Some(count.wrapping_add(1)));
                 }
 
                 if let Some(notifier_fn) = self.rendering_notifier.borrow_mut().as_mut() {
@@ -417,7 +459,18 @@ impl<B: GraphicsBackend> RendererSealed for FemtoVGRenderer<B> {
     }
 
     fn set_window_adapter(&self, window_adapter: &Rc<dyn WindowAdapter>) {
-        *self.maybe_window_adapter.borrow_mut() = Some(Rc::downgrade(window_adapter));
+        let window = Rc::downgrade(window_adapter);
+        *self.maybe_window_adapter.borrow_mut() = Some(window.clone());
+        let counter = Rc::downgrade(&self.frame_count);
+        WINDOW_FRAME_COUNTS.with_borrow_mut(|counts| {
+            counts.retain(|(registered_window, registered_counter)| {
+                registered_window.strong_count() != 0
+                    && registered_counter.strong_count() != 0
+                    && !Weak::ptr_eq(registered_window, &window)
+                    && !Weak::ptr_eq(registered_counter, &counter)
+            });
+            counts.push((window, counter));
+        });
         self.text_layout_cache.clear_all();
         self.graphics_backend
             .with_graphics_api(|_| {
@@ -513,6 +566,7 @@ impl<B: GraphicsBackend> FemtoVGRendererExt for FemtoVGRenderer<B> {
             text_layout_cache: Default::default(),
             rendering_metrics_collector: Default::default(),
             rendering_first_time: Cell::new(true),
+            frame_count: Default::default(),
             graphics_backend: B::new_suspended(),
         }
     }

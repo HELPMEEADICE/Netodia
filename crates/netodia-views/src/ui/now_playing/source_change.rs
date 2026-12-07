@@ -69,15 +69,14 @@ pub(super) fn spawn_source_change_subscriber(
                 let vm = rx.borrow_and_update();
                 let Some(vm) = vm.as_ref() else { continue };
                 let source = vm.source();
-                let next = NowPlayingSource::from_vm(vm);
-                let artwork_path = next.as_ref().and_then(|source| source.artwork_path.clone());
                 if SourceKey::describes(last_key.as_ref(), source.as_ref().map(|s| s.id))
-                    && artwork_path == last_artwork_path
+                    && source.and_then(|s| s.artwork_path) == last_artwork_path.as_deref()
                 {
                     continue;
                 }
+                let next = NowPlayingSource::from_vm(vm);
                 last_key = next.as_ref().map(|source| source.key.clone());
-                last_artwork_path = artwork_path;
+                last_artwork_path = next.as_ref().and_then(|source| source.artwork_path.clone());
                 next
             };
             // Regardless of visibility, so a later open can seed the artwork from it.

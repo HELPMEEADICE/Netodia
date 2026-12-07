@@ -53,6 +53,7 @@ slint = { version = "1.16.1", default-features = false, features = [
 # So must `slint-tr-extractor`: `scripts/update-translations.sh` reads the version off the
 # `slint = { version = … }` line and refuses an extractor that doesn't match it.
 slint-build = "1.16.1"
+i-slint-renderer-femtovg = { version = "=1.16.1", default-features = false }
 
 # Async runtime / synchronisation
 tokio = { version = "1.53.3", features = [
@@ -216,7 +217,7 @@ keyring = { version = "3.6.3", features = ["windows-native", "sync-secret-servic
 qrcode = { version = "0.14.1", default-features = false }
 # Serde / config
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.151"
+serde_json = "1.0.157"
 jiff = "1.0.1"
 dirs = "6.0.0"
 
@@ -401,6 +402,30 @@ strip = "debuginfo"
 # sizes down is property-binding evaluation, which runs per frame rather than at mount.
 [profile.release.package.netodia-ui]
 opt-level = "z"
+
+# HTTP request handling, desktop integration and lyrics transliteration are driven by requests
+# or state changes. Favor smaller code there, with the release default for the renderer, playback,
+# codecs and database.
+[profile.release.package.netodia-net]
+opt-level = "s"
+
+[profile.release.package.netodia-integrations]
+opt-level = "s"
+
+[profile.release.package.reqwest]
+opt-level = "s"
+
+[profile.release.package.hyper]
+opt-level = "s"
+
+[profile.release.package.hyper-util]
+opt-level = "s"
+
+[profile.release.package.uroman]
+opt-level = "s"
+
+[profile.release.package.kakasi]
+opt-level = "s"
 
 # The `"*"` glob excludes workspace members, so this never reaches `netodia-ui`,
 # which is also the build-memory peak the CI `CARGO_BUILD_JOBS` cap holds down.

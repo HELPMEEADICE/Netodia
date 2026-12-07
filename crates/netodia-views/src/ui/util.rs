@@ -2,7 +2,7 @@
 //! for the row conversions, the technical-metadata display strings and the cover-decode
 //! sizes, rather than a comment in each copy asserting they match.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use slint::{Rgb8Pixel, SharedPixelBuffer, SharedString};
 
@@ -51,6 +51,7 @@ pub fn opt_shared(text: Option<impl AsRef<str>>) -> SharedString {
 #[derive(Default)]
 pub struct StringPool {
     seen: HashSet<SharedString>,
+    ids: HashMap<i64, SharedString>,
 }
 
 impl StringPool {
@@ -64,6 +65,14 @@ impl StringPool {
         let shared = SharedString::from(text);
         self.seen.insert(shared.clone());
         shared
+    }
+
+    /// Album and artist links repeat between tracks. Format each exact ID once per conversion.
+    pub fn entity_id(&mut self, id: Option<i64>) -> SharedString {
+        let Some(id) = id else {
+            return SharedString::default();
+        };
+        self.ids.entry(id).or_insert_with(|| SharedString::from(id.to_string())).clone()
     }
 }
 
