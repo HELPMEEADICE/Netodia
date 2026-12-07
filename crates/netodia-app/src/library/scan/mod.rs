@@ -223,12 +223,11 @@ async fn scan_one(
     //
     // A cancel mid-read leaves the rest of that chunk unread, and what was
     // read is still written: a stop costs at most this one transaction.
-    let mut remaining = to_scan.into_iter();
-    while !run.is_cancelled() {
-        let chunk: Vec<PathBuf> = remaining.by_ref().take(TX_CHUNK_FILES).collect();
-        if chunk.is_empty() {
+    for indices in to_scan.chunks(TX_CHUNK_FILES) {
+        if run.is_cancelled() {
             break;
         }
+        let chunk: Vec<PathBuf> = indices.iter().map(|&index| walk.files[index].clone()).collect();
         let chunk_len = u32::try_from(chunk.len()).unwrap_or(u32::MAX);
         let scanned_files = parse_chunk(state, chunk, &pool, Arc::clone(run)).await?;
         run.chunk_read(chunk_len);
@@ -292,7 +291,8 @@ impl ScanScope {
 /// What the walk found, and what the incremental filter left to read.
 struct Discovery {
     walk: MediaWalk,
-    to_scan: Vec<PathBuf>,
+    /// Indices into `walk.files`. Only the current parse batch needs to own copies of its paths.
+    to_scan: Vec<usize>,
     /// One pool serves the filter, the parse and the ingest's stat, and ends with the ingest.
     pool: ScanPool,
 }
@@ -324,15 +324,16 @@ async fn discover(
     tokio::task::spawn_blocking(move || {
         let walk = collect_media_files(&scope.root, run.as_ref())?;
         let pool = ScanPool::for_files(walk.files.len());
-        let to_scan: Vec<PathBuf> = pool.install(|| {
+        let to_scan = pool.install(|| {
             // Reads only what this folder owns, but the walk stays whole: the purge checks the
             // folder's rows against it, and some can sit inside a nested folder's directory.
             walk.files
                 .par_iter()
-                .filter(|path| {
+                .enumerate()
+                .filter(|(_, path)| {
                     !run.is_cancelled() && scope.owns(path) && !track_is_current(path, &existing)
                 })
-                .cloned()
+                .map(|(index, _)| index)
                 .collect()
         });
         if run.is_cancelled() {
@@ -355,7 +356,7 @@ async fn parse_chunk(
     let cover_cache = state.cover_cache.clone();
     let pool = pool.clone();
     tokio::task::spawn_blocking(move || {
-        pool.install(|| scan_files_parallel(&paths, &artwork_dir, &cover_cache, run.as_ref()))
+        pool.install(|| scan_files_parallel(paths, &artwork_dir, &cover_cache, run.as_ref()))
     })
     .await
     .map_err(|e| AppError::scanner("Scan task failed", e))

@@ -22,7 +22,6 @@ use std::time::Instant;
 
 use slint::{ComponentHandle, Model};
 
-use super::measure::wrapped_lines;
 use super::{LyricsUi, Metrics, Row, RowKind};
 use netodia_ui::{AppWindow, LyricRow, Lyrics, Player};
 
@@ -32,15 +31,10 @@ use netodia_ui::{AppWindow, LyricRow, Lyrics, Player};
 /// says the *old* line is being sung; without a pin the panel would glide back to it and return.
 const PIN_HOLDS_FOR_MS: f64 = 2_000.0;
 
-/// Re-measure every row against the current width, rebuilding the model and the offset table.
+/// Reflow the sheet against the current width.
 ///
-/// **Most calls have nothing to publish, and that is what the early return is for.** The panel
-/// reports its width on every tick, so this runs 30 times a second for as long as a resize drag
-/// lasts — while [`wrapped_lines`] buckets to one, two or three, so almost every one of those
-/// widths lays the sheet out exactly as the last did. Past the guard the rows are written
-/// *through* rather than replaced: `set_vec` resets the model, which clears the repeater's
-/// instances and rebuilds every row's item tree, and on an un-virtualized `for` that is the whole
-/// sheet.
+/// Resizing only publishes rows whose wrap buckets changed. Every other row keeps its bindings
+/// and geometry, and the offsets only need rebuilding when a height changes.
 ///
 /// **Ends by restating the sung line**, which is an offset into the table this just moved, and
 /// which on a fresh sheet has not been answered at all. The panel's tick is the other caller of
@@ -53,62 +47,60 @@ pub(super) fn republish(ui: &AppWindow, ly: &Rc<LyricsUi>) {
     // answer: a row whose romanization is suppressed has to be shorter by exactly what the panel
     // stops drawing, and both halves read this same pass's decision.
     let romanization_shown = ui.global::<Lyrics>().get_romanization_shown();
-    // A flip changes what every row *draws*, not only how tall it is, so the text goes out again
-    // with the counts.
-    let toggle_moved = ly.published_romanization.replace(romanization_shown) != romanization_shown;
-
     let mut rows = ly.rows.borrow_mut();
     // A length the model does not share is a different sheet, and every fetch empties the model
     // first (`sheet::mark_loading`), so a fresh sheet takes this arm rather than hoping its
     // measured counts differ from the ones `Row::words` seeds.
     let replace = ly.model.row_count() != rows.len();
-    let mut heights_moved = false;
+    let mut heights_moved = replace;
+    let mut updates = Vec::new();
 
-    for row in rows.iter_mut() {
-        let lines = wrapped_lines(&row.text, width, metrics.font_size);
+    for (index, row) in rows.iter_mut().enumerate() {
+        let lines = row.text.wrapped_lines(width, metrics.font_size);
         // Neither of these goes through `wrapped_lines`' floor of one, which is for a blank line a
         // plain sheet spaces its verses with. A row without one has no slot for it at all.
         let romanization_lines = row
             .romanization
-            .as_deref()
+            .as_ref()
             .filter(|_| romanization_shown)
-            .map_or(0, |sound| wrapped_lines(sound, width, metrics.romanization_font_size));
+            .map_or(0, |sound| sound.wrapped_lines(width, metrics.romanization_font_size));
         let translation_lines = row
             .translation
-            .as_deref()
-            .map_or(0, |gloss| wrapped_lines(gloss, width, metrics.translation_font_size));
+            .as_ref()
+            .map_or(0, |gloss| gloss.wrapped_lines(width, metrics.translation_font_size));
 
-        heights_moved |= (lines, romanization_lines, translation_lines)
+        let changed = (lines, romanization_lines, translation_lines)
             != (row.lines, row.romanization_lines, row.translation_lines);
+        heights_moved |= changed;
         row.lines = lines;
         row.romanization_lines = romanization_lines;
         row.translation_lines = translation_lines;
+        if !replace && (changed || (romanization_shown && row.reading_changed)) {
+            updates.push((index, published_row(row, romanization_shown)));
+        }
+        row.reading_changed = false;
     }
 
-    if !replace && !toggle_moved && !heights_moved {
-        drop(rows);
-        follow(ui, ly);
-        return;
+    if heights_moved {
+        let mut offsets = ly.offsets.borrow_mut();
+        offsets.clear();
+        offsets.reserve(rows.len());
+        let mut top = 0.0_f32;
+        for row in rows.iter() {
+            offsets.push(top);
+            // The layout's own `spacing`, which sits between rows rather than inside one.
+            top += metrics.row_height(row) + metrics.row_gap;
+        }
     }
 
-    // Off the counts the pass above wrote, so the table and the drawn rows cannot disagree.
-    let mut offsets = Vec::with_capacity(rows.len());
-    let mut top = 0.0_f32;
-    for row in rows.iter() {
-        offsets.push(top);
-        // The layout's own `spacing`, which sits between rows rather than inside one.
-        top += metrics.row_height(row) + metrics.row_gap;
-    }
-
-    let published: Vec<LyricRow> =
-        rows.iter().map(|row| published_row(row, romanization_shown)).collect();
+    let replacement: Option<Vec<LyricRow>> =
+        replace.then(|| rows.iter().map(|row| published_row(row, romanization_shown)).collect());
     drop(rows);
 
-    *ly.offsets.borrow_mut() = offsets;
-    if replace {
+    if let Some(published) = replacement {
         ly.model.set_vec(published);
     } else {
-        for (index, row) in published.into_iter().enumerate() {
+        for (index, row) in updates {
             ly.model.set_row_data(index, row);
         }
     }
@@ -118,14 +110,14 @@ pub(super) fn republish(ui: &AppWindow, ly: &Rc<LyricsUi>) {
 /// A row as the panel draws it, with the romanization suppressed where the toggle says so.
 pub(super) fn published_row(row: &Row, romanization_shown: bool) -> LyricRow {
     LyricRow {
-        text: row.text.clone(),
+        text: row.text.value.clone(),
         romanization: row
             .romanization
             .as_ref()
             .filter(|_| romanization_shown)
-            .cloned()
+            .map(|text| text.value.clone())
             .unwrap_or_default(),
-        translation: row.translation.clone().unwrap_or_default(),
+        translation: row.translation.as_ref().map(|text| text.value.clone()).unwrap_or_default(),
         at_ms: row.at_ms.unwrap_or(-1),
         is_interlude: matches!(row.kind, RowKind::Interlude { .. }),
         line_count: i32::from(row.lines),

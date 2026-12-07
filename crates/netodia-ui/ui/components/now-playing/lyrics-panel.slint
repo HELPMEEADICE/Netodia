@@ -119,11 +119,9 @@ export component LyricsPanel inherits Rectangle {
                         : root.ink-muted.transparentize(0.2);
                 }
 
-                // Empty for a Latin line and while the toggle is off, `romanization_line_count`
-                // being 0 with it, so this collapses to nothing rather than needing a branch of
-                // its own. Anchored under the words rather than off the bottom: it is the middle
-                // part now, and only the last of the three can measure back from the far edge.
-                Text {
+                // Only rows with readings need a second text item. Its height and position still
+                // come from the counts Rust uses for the offset table.
+                if row.romanization_line_count > 0: Text {
                     x: Lyrics.row-pad-x;
                     y: Lyrics.row-pad-y + parent.sung-h + Lyrics.romanization-gap;
                     width: parent.width - 2 * Lyrics.row-pad-x;
@@ -140,10 +138,8 @@ export component LyricsPanel inherits Rectangle {
                         : root.ink-muted.transparentize(0.3);
                 }
 
-                // Empty where the sheet carries no gloss, and `translation_line_count` is 0 with
-                // it, so this collapses to nothing rather than needing a branch of its own.
-                // Bottom-anchored, which is what keeps the gap spelled in one place.
-                Text {
+                // The gloss is bottom-anchored when present.
+                if row.translation_line_count > 0: Text {
                     x: Lyrics.row-pad-x;
                     y: parent.height - Lyrics.row-pad-y - parent.gloss-h;
                     width: parent.width - 2 * Lyrics.row-pad-x;

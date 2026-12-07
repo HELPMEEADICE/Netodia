@@ -6,6 +6,22 @@ use netodia_core::error::AppError;
 // Private to `database/mod.rs`; reachable from this child test module via `super::`.
 use super::{FTS_OPTIMIZE, strip_windows_verbatim_paths};
 
+#[tokio::test]
+async fn file_database_configures_page_budgets_on_both_pools() -> Result<(), AppError> {
+    let dir = tempfile::tempdir()?;
+    let paths = netodia_core::config::Paths::rooted_at(dir.path().to_path_buf());
+    paths.create_dirs()?;
+    let db = super::init_database(&paths).await?;
+
+    let read_cache: i64 = sqlx::query_scalar("PRAGMA cache_size").fetch_one(db.read()).await?;
+    let write_cache: i64 = sqlx::query_scalar("PRAGMA cache_size").fetch_one(db.write()).await?;
+
+    db.close().await;
+    assert_eq!(read_cache, -2048);
+    assert_eq!(write_cache, -4096);
+    Ok(())
+}
+
 #[test]
 fn max_binds_per_statement_is_999() {
     assert_eq!(MAX_BINDS_PER_STATEMENT, 999);

@@ -67,4 +67,5 @@ crates/netodia-app/src/services/updater/tests/fixtures/*.json -text -merge
 # `winit/` is not on linguist's own vendor list. The lockfile is generated, and
 # folding it shut is what keeps it from burying a review.
 winit/**   linguist-vendored
+vendor/i-slint-renderer-femtovg/** linguist-vendored
 Cargo.lock linguist-generated=true

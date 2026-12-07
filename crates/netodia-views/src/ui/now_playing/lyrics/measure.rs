@@ -4,6 +4,8 @@
 //! decides each row's height first so the offset table and the drawn rows agree. Being wrong costs
 //! wrap quality and nothing structural.
 
+use slint::SharedString;
+
 /// The space, the `i l t r f` family and the thin punctuation, which are around half of what a
 /// Latin line is made of. See [`char_ems`] for what the four buckets are measured against.
 const NARROW_EMS: f32 = 0.32;
@@ -91,29 +93,36 @@ pub(super) fn char_ems(ch: char) -> f32 {
     }
 }
 
-/// How wide a line is set, in ems.
-pub(super) fn em_width(text: &str) -> f32 {
-    text.chars().map(char_ems).sum()
+/// The text and its width in ems. Resizing a panel only changes the number of ems that fit on
+/// each line, so a reflow can use the measurements made when the text arrived.
+#[derive(Default)]
+pub(super) struct MeasuredText {
+    pub(super) value: SharedString,
+    ems: f32,
 }
 
-/// How many wrapped lines a run of text takes at the current width and size.
-///
-/// An estimate, and deliberately so: measuring would mean asking the layout, which is the thing
-/// that cannot answer. Being wrong costs nothing structural, because the panel draws whatever comes
-/// back and the offset table is built from the same number.
-pub(super) fn wrapped_lines(text: &str, width: f32, font_size: f32) -> u8 {
-    if text.trim().is_empty() || width <= 0.0 || font_size <= 0.0 {
-        return 1;
+impl From<&str> for MeasuredText {
+    fn from(text: &str) -> Self {
+        let ems = if text.trim().is_empty() { 0.0 } else { text.chars().map(char_ems).sum() };
+        Self { value: SharedString::from(text), ems }
     }
-    let per_line = (width / font_size).max(1.0);
-    let needed = em_width(text) / per_line;
+}
 
-    // Bucketed rather than rounded, so the count comes out of comparisons and never a cast.
-    if needed <= 1.0 {
-        1
-    } else if needed <= 2.0 {
-        2
-    } else {
-        MAX_WRAPPED_LINES
+impl MeasuredText {
+    /// How many wrapped lines this run takes at the current width and size.
+    pub(super) fn wrapped_lines(&self, width: f32, font_size: f32) -> u8 {
+        if width <= 0.0 || font_size <= 0.0 {
+            return 1;
+        }
+        let per_line = (width / font_size).max(1.0);
+        let needed = self.ems / per_line;
+
+        if needed <= 1.0 {
+            1
+        } else if needed <= 2.0 {
+            2
+        } else {
+            MAX_WRAPPED_LINES
+        }
     }
 }

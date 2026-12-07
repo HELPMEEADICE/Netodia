@@ -18,8 +18,9 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Instant;
 
-use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, ModelRc, VecModel};
 
+use self::measure::MeasuredText;
 use super::NowPlayingState;
 use crate::ui::settings::lyrics_settings;
 use netodia_app::state::AppState;
@@ -60,11 +61,13 @@ struct Row {
     kind: RowKind,
     /// `None` on an untimed sheet, the two never mixing within one sheet.
     at_ms: Option<i32>,
-    text: SharedString,
+    text: MeasuredText,
     /// How the words sound, for a script that does not spell it. `None` for a Latin line.
-    romanization: Option<SharedString>,
+    romanization: Option<MeasuredText>,
     /// The gloss a bilingual sheet carries under the words, drawn at its own size beneath them.
-    translation: Option<SharedString>,
+    translation: Option<MeasuredText>,
+    /// A new reading can change the visible text while keeping its previous line count.
+    reading_changed: bool,
     /// Wrapped line count, and so this row's height in `Lyrics.line-height` units.
     lines: u8,
     /// The same for the romanization, in `Lyrics.romanization-line-height` units. Zero without
@@ -81,9 +84,10 @@ impl Row {
         Self {
             kind: RowKind::Words,
             at_ms,
-            text: SharedString::from(line.text.as_str()),
-            romanization: line.romanization.as_deref().map(SharedString::from),
-            translation: line.translation.as_deref().map(SharedString::from),
+            text: MeasuredText::from(line.text.as_str()),
+            romanization: line.romanization.as_deref().map(MeasuredText::from),
+            translation: line.translation.as_deref().map(MeasuredText::from),
+            reading_changed: false,
             lines: 1,
             romanization_lines: 0,
             translation_lines: 0,
@@ -99,12 +103,20 @@ impl Row {
         Self {
             kind: RowKind::Interlude { until_ms },
             at_ms: Some(from_ms),
-            text: SharedString::new(),
+            text: MeasuredText::default(),
             romanization: None,
             translation: None,
+            reading_changed: false,
             lines: 1,
             romanization_lines: 0,
             translation_lines: 0,
+        }
+    }
+
+    fn replace_romanization(&mut self, reading: Option<&str>) {
+        if self.romanization.as_ref().map(|text| text.value.as_str()) != reading {
+            self.romanization = reading.map(MeasuredText::from);
+            self.reading_changed = true;
         }
     }
 }
@@ -175,9 +187,6 @@ pub(crate) struct LyricsUi {
     metrics: Metrics,
     /// Panel width last reported, in logical pixels.
     width: Cell<f32>,
-    /// Which way the romanization toggle stood when the model was last written, so a re-measure
-    /// can tell a flip from a width that moved and publish only for the former.
-    published_romanization: Cell<bool>,
     /// Invalidates automatic-reading results after a new request or a sheet being handed back.
     reading_request: Cell<u64>,
     /// The whole sheet has readings, including any lines beyond the panel's row cap.
@@ -226,7 +235,6 @@ pub(super) fn install(ui: &AppWindow, state: &AppState) -> Rc<LyricsUi> {
         offsets: RefCell::new(Vec::new()),
         metrics: Metrics::from_global(&global),
         width: Cell::new(ASSUMED_WIDTH),
-        published_romanization: Cell::new(state.lyrics_romanization_shown.get()),
         reading_request: Cell::new(0),
         has_readings: Cell::new(false),
         anchor_ms: Cell::new(0),
