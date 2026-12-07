@@ -28,9 +28,9 @@ License: AGPL-3.0-or-later
 
 Files: vendor/i-slint-renderer-femtovg/*
 Copyright: SixtyFPS GmbH <info@slint.dev>
-License: GPL-3
+License: GPL-3.0
 Comment: Modified to share embedded static font bytes without a heap copy.
- Upstream also offers Slint-specific licence alternatives; this package uses GPL-3.
+ Upstream also offers Slint-specific licence alternatives. The GPL-3.0 terms apply here.
 
 Files: crates/netodia-ui/ui/assets/fonts/vazirmatn/*
 Copyright: 2015 The Vazirmatn Project Authors <https://github.com/rastikerdar/vazirmatn>
