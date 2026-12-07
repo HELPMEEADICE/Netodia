@@ -217,7 +217,7 @@ keyring = { version = "3.6.3", features = ["windows-native", "sync-secret-servic
 qrcode = { version = "0.14.1", default-features = false }
 # Serde / config
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.151"
+serde_json = "1.0.157"
 jiff = "1.0.1"
 dirs = "6.0.0"
 
