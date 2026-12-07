@@ -160,7 +160,10 @@ jobs:
       - name: Package AppImage
         if: matrix.os == 'linux'
         shell: bash
-        run: bash scripts/build-appimage.sh "netodia-${TAG}-${ARCH}.AppImage"
+        run: |
+          appimage="netodia-${TAG}-${ARCH}.AppImage"
+          bash scripts/build-appimage.sh "$appimage"
+          APPIMAGE_EXTRACT_AND_RUN=1 "./$appimage" --version
 
       - name: Package RPM
         if: matrix.os == 'linux'
