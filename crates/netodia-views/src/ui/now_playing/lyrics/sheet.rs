@@ -8,7 +8,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use async_compat::Compat;
-use slint::{ComponentHandle, SharedString, Weak};
+use slint::{ComponentHandle, Weak};
 
 use super::rows::rows_for;
 use super::{LyricsUi, NowPlayingState, RowKind, follow};
@@ -118,8 +118,8 @@ pub(super) fn ensure_readings(ui: &AppWindow, state: &AppState, ly: &Rc<LyricsUi
         .map(|row| LyricLine {
             at_ms: None,
             end_ms: None,
-            text: row.text.to_string(),
-            romanization: row.romanization.as_ref().map(ToString::to_string),
+            text: row.text.value.to_string(),
+            romanization: row.romanization.as_ref().map(|text| text.value.to_string()),
             translation: None,
         })
         .collect();
@@ -150,7 +150,7 @@ pub(super) fn ensure_readings(ui: &AppWindow, state: &AppState, ly: &Rc<LyricsUi
             .filter(|row| matches!(row.kind, RowKind::Words))
             .zip(lines)
         {
-            row.romanization = line.romanization.map(SharedString::from);
+            row.replace_romanization(line.romanization.as_deref());
         }
         follow::republish(&ui, &ly);
     }));

@@ -24,6 +24,11 @@ pub const MAX_BINDS_PER_STATEMENT: usize = 999;
 /// take it explicitly (it became configurable via `sqlx.toml`).
 const MIGRATIONS_TABLE: &str = "_sqlx_migrations";
 
+/// `SQLite` allocates its page cache per connection. With one writer and up to four readers,
+/// these targets total 12 MiB. A transaction holding dirty pages can temporarily exceed its target.
+const WRITE_CACHE_KIB: &str = "-4096";
+const READ_CACHE_KIB: &str = "-2048";
+
 /// The fts5 index-compaction command [`DbPool::close`] issues at shutdown.
 /// Named so the test that proves it still runs binds to the same string —
 /// fts5 rejects an unknown command at *step* time, and `close` can only
@@ -227,9 +232,7 @@ pub async fn init_database(paths: &Paths) -> Result<DbPool, AppError> {
         .busy_timeout(Duration::from_secs(5))
         .pragma("foreign_keys", "ON")
         .pragma("synchronous", "NORMAL")
-        // Sized for a single-user desktop library rather than a server: the
-        // working set fits, and oversizing only inflates idle resident memory.
-        .pragma("cache_size", "-16000")
+        .pragma("cache_size", WRITE_CACHE_KIB)
         .pragma("temp_store", "MEMORY");
 
     let write_pool = SqlitePoolOptions::new().max_connections(1).connect_with(write_opts).await?;
@@ -297,10 +300,8 @@ pub async fn init_database(paths: &Paths) -> Result<DbPool, AppError> {
         .read_only(true)
         .busy_timeout(Duration::from_secs(5))
         .pragma("foreign_keys", "ON")
-        // Modest, because `mmap_size` below keeps cold pages cheaply
-        // file-backed rather than copied into per-connection heap — so a large
-        // cache here is idle overhead multiplied across the pool.
-        .pragma("cache_size", "-16000")
+        // Clean pages can still use the OS's file-backed cache via `mmap_size`.
+        .pragma("cache_size", READ_CACHE_KIB)
         .pragma("temp_store", "MEMORY")
         .pragma("mmap_size", "268435456");
 

@@ -4,7 +4,7 @@
 //! song, and a row height that disagrees with the layout drifts the scroll further down a sheet.
 
 use super::follow::{interlude_progress, row_at, sung_at};
-use super::measure::{MAX_WRAPPED_LINES, UPPERCASE_EMS, char_ems, wrapped_lines};
+use super::measure::{MAX_WRAPPED_LINES, UPPERCASE_EMS, char_ems};
 use super::rows::{INTERLUDE_MS, INTRO_MS, MAX_ROWS, millis, rows_for};
 use super::*;
 use netodia_core::entities::lyrics::{Lyrics as Sheet, LyricsSource};
@@ -17,6 +17,7 @@ fn plain_row(at_ms: i32) -> Row {
         text: "x".into(),
         romanization: None,
         translation: None,
+        reading_changed: false,
         lines: 1,
         romanization_lines: 0,
         translation_lines: 0,
@@ -75,6 +76,7 @@ fn an_untimed_sheet_sings_nothing() {
         text: "a".into(),
         romanization: None,
         translation: None,
+        reading_changed: false,
         lines: 1,
         romanization_lines: 0,
         translation_lines: 0,
@@ -85,6 +87,10 @@ fn an_untimed_sheet_sings_nothing() {
 #[test]
 fn an_empty_sheet_sings_nothing() {
     assert_eq!(sung_at(&[], 5_000.0), None);
+}
+
+fn wrapped_lines(text: &str, width: f32, font_size: f32) -> u8 {
+    MeasuredText::from(text).wrapped_lines(width, font_size)
 }
 
 #[test]
@@ -431,6 +437,7 @@ fn glossed(at_ms: Option<i32>) -> Row {
         text: "kimi".into(),
         romanization: Some("kimi".into()),
         translation: Some("you".into()),
+        reading_changed: false,
         lines: 1,
         romanization_lines: 1,
         translation_lines: 1,

@@ -76,12 +76,11 @@ async fn import_files(
 
     if !new_paths.is_empty() {
         let artwork_dir = artwork_dir.to_path_buf();
-        let new_paths_clone = new_paths.clone();
         let cover_cache_clone = cover_cache.clone();
         let (scanned_files, pool) = tokio::task::spawn_blocking(move || {
-            let pool = ScanPool::for_files(new_paths_clone.len());
+            let pool = ScanPool::for_files(new_paths.len());
             let scanned = pool.install(|| {
-                scan_files_parallel(&new_paths_clone, &artwork_dir, &cover_cache_clone, &Unobserved)
+                scan_files_parallel(new_paths, &artwork_dir, &cover_cache_clone, &Unobserved)
             });
             (scanned, pool)
         })

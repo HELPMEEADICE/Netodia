@@ -83,7 +83,7 @@ pub fn collect_media_files(dir: &Path, observer: &dyn ScanObserver) -> Option<Me
 /// Parses `files` on the current rayon pool. Once `observer` cancels, the files not yet started
 /// are skipped, so what comes back is whatever had been read by then.
 pub fn scan_files_parallel(
-    files: &[PathBuf],
+    files: Vec<PathBuf>,
     artwork_dir: &Path,
     cover_cache: &netodia_artwork::media::image::artwork::CoverCache,
     observer: &dyn ScanObserver,
@@ -92,7 +92,7 @@ pub fn scan_files_parallel(
     let scanned = std::sync::atomic::AtomicU32::new(0);
 
     files
-        .par_iter()
+        .into_par_iter()
         .filter_map(|path| {
             if observer.is_cancelled() {
                 return None;
@@ -109,8 +109,8 @@ pub fn scan_files_parallel(
             // incremental filter (`track_is_current`) as new or changed, so
             // a full extract — embedded artwork included — is always
             // warranted. Unchanged files never get here.
-            match extract_or_filename_row(path, artwork_dir, cover_cache, false) {
-                Ok(metadata) => Some(ScannedFile { path: path.clone(), metadata }),
+            match extract_or_filename_row(&path, artwork_dir, cover_cache, false) {
+                Ok(metadata) => Some(ScannedFile { path, metadata }),
                 // Only an unreadable file gets this far now; unparseable tags come back
                 // as a filename-derived row rather than a `None`.
                 Err(e) => {
