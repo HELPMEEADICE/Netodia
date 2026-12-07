@@ -286,7 +286,7 @@ impl TrackListCache {
         self.install(display, search, sort, order);
     }
 
-    /// Convert the Songs tab's rows as SQLite yields them. Publish the new cache only after
+    /// Convert the Songs tab's rows as `SQLite` yields them. Publish the new cache only after
     /// the query completes, so a failed or cancelled fetch leaves the old rows available.
     pub async fn store_stream(
         &self,
