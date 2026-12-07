@@ -37,6 +37,23 @@ fn row(id: i64) -> RsTrackListRow {
     }
 }
 
+#[tokio::test]
+async fn a_failed_stream_keeps_the_previous_cache() -> AppResult<()> {
+    let cache = TrackListCache::new();
+    cache.store(vec![row(1)], "title", "asc");
+    let failed = futures_util::stream::iter([
+        Ok(row(2)),
+        Err(netodia_core::error::AppError::io_other("query interrupted")),
+    ]);
+    assert!(cache.store_stream(failed, "title", "asc").await.is_err());
+    assert_eq!(cache.snapshot().ids_filtered(&Needle::default()), [1]);
+
+    let complete = futures_util::stream::iter([Ok(row(2)), Ok(row(3))]);
+    cache.store_stream(complete, "title", "asc").await?;
+    assert_eq!(cache.snapshot().ids_filtered(&Needle::default()), [2, 3]);
+    Ok(())
+}
+
 #[test]
 fn refresh_keeps_only_requested_missing_rows_and_their_filter_keys() {
     let cache = TrackListCache::new();

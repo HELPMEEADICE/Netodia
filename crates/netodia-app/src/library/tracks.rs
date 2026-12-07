@@ -1,9 +1,16 @@
+use futures_util::Stream;
 use netodia_core::entities::track;
 use netodia_core::error::AppError;
 use netodia_store::database::{DbPool, queries};
 
 pub async fn get_tracks(db: &DbPool) -> Result<Vec<track::TrackListRow>, AppError> {
     queries::track::get_all_tracks_for_list(db).await
+}
+
+pub fn stream_tracks(
+    db: &DbPool,
+) -> impl Stream<Item = Result<track::TrackListRow, AppError>> + Unpin + Send + '_ {
+    queries::track::stream_all_tracks_for_list(db)
 }
 
 /// Fetch the [`track::TrackMeta`] projection for a single id — the 8

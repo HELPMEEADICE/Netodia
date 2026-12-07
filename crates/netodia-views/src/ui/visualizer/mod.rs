@@ -17,7 +17,7 @@
 //! Nor can it gate a window still *open* but not being shown, Slint `Timer`s firing off an event
 //! loop that survives a close-to-tray hide. The two signals stay apart because they carry
 //! different weight: [`tray_bridge::is_window_visible`] is the OS saying so and safe to stop the
-//! Timer on, where [`pulse::frames`] is inferred and only slows it.
+//! Timer on, where [`pulse::FramePulse`] is inferred and only slows it.
 
 mod frame;
 mod pulse;
@@ -37,6 +37,7 @@ use netodia_playback::player::playback::spectrum::{
 use netodia_playback::player::playback::visualizer::{RING_CAP, VisualizerShared};
 use netodia_playback::player::playback::waveform::{self, MAX_COLUMNS, WaveformAnalyzer};
 use netodia_ui::{AppWindow, Visualizer};
+use pulse::FramePulse;
 
 const STYLE_BARS: &str = "bars";
 const STYLE_WAVEFORM: &str = "waveform";
@@ -66,8 +67,8 @@ struct Session {
 }
 
 impl Session {
-    fn new(style: usize) -> Self {
-        Self { figure: Figure::for_style(style), frames: FrameWatch::new() }
+    fn new(style: usize, frames: Option<u64>) -> Self {
+        Self { figure: Figure::for_style(style), frames: FrameWatch::new(frames) }
     }
 
     /// One frame. Nothing here allocates except the one `SharedString` the trace has to be
@@ -78,6 +79,7 @@ impl Session {
         style: usize,
         playing: bool,
         strip_width: f32,
+        frames: Option<u64>,
     ) -> Frame {
         if !self.figure.draws(style) {
             self.figure = Figure::for_style(style);
@@ -85,7 +87,7 @@ impl Session {
 
         // Computed rather than returned early on: the decay path below still has to run, so
         // `idle` stays truthful and the Timer can stop.
-        let painting = self.frames.painting(pulse::frames());
+        let painting = self.frames.painting(frames);
         let analyzing = playing && painting && tray_bridge::is_window_visible();
 
         // The steady-state writer of the arm state, so pause, minimise and hide-to-tray all
@@ -190,8 +192,8 @@ struct FrameWatch {
 
 impl FrameWatch {
     /// Seeded from the count as it stands, so a session opens believing it is drawn.
-    fn new() -> Self {
-        Self { last: pulse::frames().unwrap_or_default(), stalled_ticks: 0 }
+    fn new(frames: Option<u64>) -> Self {
+        Self { last: frames.unwrap_or_default(), stalled_ticks: 0 }
     }
 
     /// Whether the window has painted recently enough to be worth drawing for.
@@ -293,6 +295,7 @@ pub fn install_visualizer(ui: &AppWindow, state: &AppState) {
     // Slint property every tick.
     let style: Rc<Cell<usize>> = Rc::new(Cell::new(selected));
     let session: SessionSlot = Rc::new(RefCell::new(None));
+    let pulse = Rc::new(FramePulse::default());
 
     let viz_global = ui.global::<Visualizer>();
     viz_global.set_enabled(flags.viz_enabled);
@@ -303,27 +306,34 @@ pub fn install_visualizer(ui: &AppWindow, state: &AppState) {
     // show an empty trace. The bars need no seed, asking for their figure as they mount.
     publish_resting(&viz_global);
 
-    wire_tick(ui, state, &style, &session);
+    wire_tick(ui, state, &style, &session, pulse.clone());
     wire_bars_figure(ui, &session);
-    wire_set_active(ui, state, &session);
+    wire_set_active(ui, state, &session, pulse);
     wire_window_hidden(ui, state);
     wire_set_enabled(ui, state);
     wire_set_style(ui, state, &style);
 }
 
-fn wire_tick(ui: &AppWindow, state: &AppState, style: &Rc<Cell<usize>>, session: &SessionSlot) {
+fn wire_tick(
+    ui: &AppWindow,
+    state: &AppState,
+    style: &Rc<Cell<usize>>,
+    session: &SessionSlot,
+    pulse: Rc<FramePulse>,
+) {
     let viz = state.engine.visualizer();
     let style = style.clone();
     let session = session.clone();
     let weak = ui.as_weak();
     ui.global::<Visualizer>().on_tick(move |playing, strip_width| {
         let style = style.get();
+        let frames = pulse.frames();
         let frame = {
             let mut slot = session.borrow_mut();
             // The one construction site, so no mount ordering can leave the tick without buffers
             // however `set-active` and the strip interleave.
-            let session = slot.get_or_insert_with(|| Session::new(style));
-            session.advance(&viz, style, playing, strip_width)
+            let session = slot.get_or_insert_with(|| Session::new(style, frames));
+            session.advance(&viz, style, playing, strip_width, frames)
         };
         // Past the borrow: `bars-figure` borrows the same cell whenever Slint asks for the bars.
         if let Some(ui) = weak.upgrade() {
@@ -360,17 +370,15 @@ fn wire_bars_figure(ui: &AppWindow, session: &SessionSlot) {
 /// The mount boundary. Unmounting the strip stops `tick`, so something outside it has to disarm
 /// the tap on the way out; on the way in it arms optimistically and the next tick refines it. The
 /// session's buffers leave with it, being the feature's resident footprint.
-fn wire_set_active(ui: &AppWindow, state: &AppState, session: &SessionSlot) {
+fn wire_set_active(ui: &AppWindow, state: &AppState, session: &SessionSlot, pulse: Rc<FramePulse>) {
     let viz = state.engine.visualizer();
     let session = session.clone();
     let weak = ui.as_weak();
     ui.global::<Visualizer>().on_set_active(move |active| {
         viz.set_enabled(active && tray_bridge::is_window_visible());
         if active {
-            // The frame counter isn't free — see `pulse` — so it waits here for a strip that
-            // will actually read it.
             if let Some(ui) = weak.upgrade() {
-                pulse::install(&ui);
+                pulse.start(ui.window());
             }
             return;
         }

@@ -28,6 +28,7 @@ netodia-app = { path = "../netodia-app" }
 netodia-ui = { path = "../netodia-ui" }
 
 slint.workspace = true
+i-slint-renderer-femtovg.workspace = true
 qrcode = { workspace = true, features = ["svg"] }
 tokio.workspace = true
 tokio-util.workspace = true

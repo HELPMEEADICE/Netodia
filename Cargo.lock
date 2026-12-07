@@ -4282,6 +4282,7 @@ version = "0.1.9"
 dependencies = [
  "blake3",
  "dunce",
+ "futures-util",
  "image",
  "jiff",
  "lofty",
@@ -4321,6 +4322,7 @@ version = "0.1.9"
 dependencies = [
  "async-compat",
  "futures-util",
+ "i-slint-renderer-femtovg",
  "image",
  "jiff",
  "log",

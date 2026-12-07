@@ -20,6 +20,7 @@ netodia-artwork = { path = "../netodia-artwork" }
 netodia-audio = { path = "../netodia-audio" }
 
 sqlx.workspace = true
+futures-util.workspace = true
 tokio.workspace = true
 lofty.workspace = true
 walkdir.workspace = true

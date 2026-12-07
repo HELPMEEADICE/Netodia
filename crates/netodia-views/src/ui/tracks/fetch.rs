@@ -32,11 +32,8 @@ pub async fn fetch_and_apply(
     // Fetched in the query's fixed `sort_key` order — display order is derived
     // entirely in memory below, so the cold fetch and a later header-click
     // re-sort share the one `compute_track_order` code path.
-    let rows = library::tracks::get_tracks(&state.db).await?;
-
-    // Consumes `rows`: each DB row's strings are freed as its converted row
-    // is built, so the peak never holds the library's text twice.
-    tracks_ui.cache.store(rows, &sort_field, &sort_dir);
+    let rows = library::tracks::stream_tracks(&state.db);
+    tracks_ui.cache.store_stream(rows, &sort_field, &sort_dir).await?;
 
     // Pre-warm the thumbnail cache off the runtime worker pool. Album art
     // decoding is CPU-bound; Rayon parallelizes across cores while

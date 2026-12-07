@@ -1,5 +1,6 @@
 //! The `TrackListRow` fetches every track list renders from.
 
+use futures_util::{Stream, TryStreamExt};
 use sqlx::AssertSqlSafe;
 
 use super::columns;
@@ -32,11 +33,17 @@ pub(super) const TRACK_LIST_ORDER: &str = "sort_key COLLATE NOCASE ASC";
 /// The display order is the caller's: this hands back [`TRACK_LIST_ORDER`] and
 /// `ui::track_list_cache` permutes it.
 pub async fn get_all_tracks_for_list(db: &DbPool) -> Result<Vec<track::TrackListRow>, AppError> {
+    stream_all_tracks_for_list(db).try_collect().await
+}
+
+/// Read the same ordered list one row at a time, allowing the view to turn each row into
+/// its compact representation while the query is running.
+pub fn stream_all_tracks_for_list(
+    db: &DbPool,
+) -> impl Stream<Item = Result<track::TrackListRow, AppError>> + Unpin + Send + '_ {
     let cols = columns::TRACK_LIST.with_album_artwork_fallback(None);
     let sql = format!("SELECT {cols} FROM tracks ORDER BY {TRACK_LIST_ORDER}");
-    let tracks =
-        sqlx::query_as::<_, track::TrackListRow>(AssertSqlSafe(sql)).fetch_all(db.read()).await?;
-    Ok(tracks)
+    sqlx::query_as(AssertSqlSafe(sql)).fetch(db.read()).map_err(AppError::from)
 }
 
 /// Lightweight version of `get_tracks_by_album` for list views.

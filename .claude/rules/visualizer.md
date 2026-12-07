@@ -61,13 +61,12 @@ counter, both worth reading before changing a gate.
 - **`visualizer_tests` pins both halves of the Timer's `running` gate against the `.slint`
   source**, and the stall rule itself — drop either and everything still builds and looks right,
   the only symptom a 60 Hz tick for a window nobody can see. `FrameWatch` is its own type to make
-  that reachable: `painting` takes the count rather than reading `pulse::frames()`, so a test can
+  that reachable: `painting` takes the count from the window's `FramePulse`, so a test can
   drive it without stopping the window being painted.
 
-- **`pulse::install` is deferred to the first `set-active(true)`, and it is not free to leave
-  standing** — a live notifier costs the renderer an extra flush on every drawn frame of the whole
-  window. `pulse.rs` argues the deferral, the one-shot guard and what the deferral costs; read it
-  before moving the install back to boot.
+- **`FramePulse::start` is deferred to the first `set-active(true)`.** The FemtoVG frame counter
+  observes the same draw boundary as Slint's rendering notifier without an extra clear-pass flush.
+  Other renderers can still supply a signal through the standard notifier.
 
 ## The strip and its styles
 
