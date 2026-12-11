@@ -183,6 +183,7 @@ fn main() -> AppResult<()> {
 /// background worker after a failure opening or running the window.
 fn exit_on_failure(error: &AppError, cleanup: Option<(&tokio::runtime::Runtime, &AppState)>) -> ! {
     log::error!("Netodia could not run: {}", describe(error));
+    platform::logging::flush();
     if let Some((runtime, state)) = cleanup {
         state.engine.close_output();
         ui::shell::tray_bridge::shutdown();

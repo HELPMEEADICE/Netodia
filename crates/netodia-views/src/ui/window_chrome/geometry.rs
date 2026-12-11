@@ -586,6 +586,7 @@ pub fn ensure_on_screen(w: &WinitWindow, reading: WindowReading) {
         return;
     }
     let Ok(pos) = w.outer_position() else {
+        DONE.call_once(|| {});
         return; // Wayland — position is compositor-managed.
     };
     let Some(target) = w.primary_monitor().or_else(|| w.available_monitors().next()) else {
