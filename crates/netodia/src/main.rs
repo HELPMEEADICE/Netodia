@@ -80,13 +80,15 @@ fn main() -> AppResult<()> {
     };
 
     install_diagnostics(&paths, unenforced_reason);
-    let runtime = build_runtime()?;
+    let runtime = build_runtime().unwrap_or_else(|error| exit_on_failure(&error, None));
 
     // Slint's a11y/D-Bus thread looks up a tokio reactor from UI-thread tasks,
     // so the guard has to stay alive for as long as the event loop runs.
     let runtime_guard = runtime.enter();
 
-    let (state, channels) = runtime.block_on(AppState::init(paths, runtime.handle().clone()))?;
+    let (state, channels) = runtime
+        .block_on(AppState::init(paths, runtime.handle().clone()))
+        .unwrap_or_else(|error| exit_on_failure(&error, None));
 
     log::info!(
         "AppState initialized: db ok, watcher built, media controls = {}",
@@ -111,7 +113,9 @@ fn main() -> AppResult<()> {
 
     boot::tasks::spawn_resume_watching(&spawner, &state);
 
-    let app = open_window(startup_settings.as_ref())?;
+    let cleanup = Some((&runtime, &state));
+    let app = open_window(startup_settings.as_ref())
+        .unwrap_or_else(|error| exit_on_failure(&error, cleanup));
     boot::ui_setup::install_ui(
         &app,
         &state,
@@ -119,13 +123,18 @@ fn main() -> AppResult<()> {
         startup_settings.as_ref(),
         startup_view_state.as_ref(),
         file_open_listener,
-    )?;
+    )
+    .unwrap_or_else(|error| exit_on_failure(&error, cleanup));
 
     // Not `app.run()`: its loop terminates as soon as the last window is
     // *hidden*, which close-to-tray does. This is Slint's documented tray
     // pattern, returning only on `quit_event_loop()`.
-    app.show().map_err(|e| AppError::io("show window", e))?;
-    slint::run_event_loop_until_quit().map_err(|e| AppError::io("event loop", e))?;
+    app.show()
+        .map_err(|e| AppError::io("show window", e))
+        .and_then(|()| {
+            slint::run_event_loop_until_quit().map_err(|e| AppError::io("event loop", e))
+        })
+        .unwrap_or_else(|error| exit_on_failure(&error, cleanup));
 
     log::info!("Netodia shutting down — flushing player state");
     shutdown::save_state_on_exit(&app, &state, &runtime);
@@ -167,6 +176,22 @@ fn main() -> AppResult<()> {
     // two never do: accesskit's a11y thread and any tokio worker parked on a
     // blocking call. State is flushed and the rest is OS-managed.
     std::process::exit(0);
+}
+
+/// Report failures through the file logger, including in Windows GUI builds without a console.
+/// Use the same explicit exit as normal shutdown so the runtime cannot wait indefinitely on a
+/// background worker after a failure opening or running the window.
+fn exit_on_failure(error: &AppError, cleanup: Option<(&tokio::runtime::Runtime, &AppState)>) -> ! {
+    log::error!("Netodia could not run: {}", describe(error));
+    if let Some((runtime, state)) = cleanup {
+        state.engine.close_output();
+        ui::shell::tray_bridge::shutdown();
+        if !shutdown::flush_tasks_and_db(runtime, state.clone()) {
+            log::warn!("Background shutdown did not finish within 3s after a fatal error");
+        }
+    }
+    platform::logging::flush();
+    std::process::exit(1);
 }
 
 /// What has to happen before the first thread starts or the first arena is created.

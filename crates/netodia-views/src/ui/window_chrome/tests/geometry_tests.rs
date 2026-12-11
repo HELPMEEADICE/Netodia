@@ -667,9 +667,30 @@ fn a_full_player_launch_with_nothing_saved_holds_nothing() {
     assert!(hold.is_none(), "the launch held {hold:?}");
 }
 
-#[cfg(target_os = "windows")]
 fn rect(x: i32, y: i32, width: u32, height: u32) -> ScreenRect {
     ScreenRect { at: WinitPhysicalPosition::new(x, y), size: WinitPhysicalSize::new(width, height) }
+}
+
+#[test]
+fn a_window_with_only_a_sliver_visible_is_unreachable() {
+    let monitor = rect(0, 0, 1920, 1080);
+    assert!(!rect(100, -795, 1200, 800).is_reachable_on(monitor, 1.0));
+    assert!(!rect(1915, 100, 1200, 800).is_reachable_on(monitor, 1.0));
+}
+
+#[test]
+fn a_partly_visible_window_remains_on_its_monitor() {
+    let left_monitor = rect(-1920, 0, 1920, 1080);
+    assert!(rect(-1950, -100, 1200, 800).is_reachable_on(left_monitor, 1.5));
+    assert!(rect(-1000, 200, 350, 90).is_reachable_on(left_monitor, 1.5));
+}
+
+#[test]
+fn higher_monitor_dpi_requires_more_physical_pixels_visible() {
+    let monitor = rect(0, 0, 1920, 1080);
+    let window = rect(100, -740, 1200, 800);
+    assert!(window.is_reachable_on(monitor, 1.0));
+    assert!(!window.is_reachable_on(monitor, 1.5));
 }
 
 #[cfg(target_os = "windows")]

@@ -515,25 +515,38 @@ fn step_between(
 }
 
 /// A rectangle on screen in physical pixels, winit reporting its corner and its size apart.
-#[cfg(target_os = "windows")]
 #[derive(Clone, Copy)]
 struct ScreenRect {
     at: WinitPhysicalPosition<i32>,
     size: WinitPhysicalSize<u32>,
 }
 
-#[cfg(target_os = "windows")]
 impl ScreenRect {
     fn left(self) -> i64 {
         i64::from(self.at.x)
     }
 
+    fn top(self) -> i64 {
+        i64::from(self.at.y)
+    }
+
     fn right(self) -> i64 {
-        i64::from(self.at.x) + i64::from(self.size.width)
+        self.left() + i64::from(self.size.width)
     }
 
     fn bottom(self) -> i64 {
-        i64::from(self.at.y) + i64::from(self.size.height)
+        self.top() + i64::from(self.size.height)
+    }
+
+    fn is_reachable_on(self, monitor: Self, scale: f64) -> bool {
+        // Keep enough room for a usable part of the window. A sliver can be entirely covered by
+        // the transparent border or the taskbar. Scale the threshold with the monitor's DPI.
+        let minimum = WinitLogicalSize::new(96, 48).to_physical::<u32>(scale);
+        let min_width = minimum.width.min(self.size.width).min(monitor.size.width);
+        let min_height = minimum.height.min(self.size.height).min(monitor.size.height);
+        let width = self.right().min(monitor.right()) - self.left().max(monitor.left());
+        let height = self.bottom().min(monitor.bottom()) - self.top().max(monitor.top());
+        width >= i64::from(min_width) && height >= i64::from(min_height)
     }
 }
 
@@ -555,61 +568,48 @@ fn gap(near: i64, far: i64) -> u32 {
     u32::try_from(far - near).unwrap_or(0)
 }
 
-/// A `u32` monitor or window dimension as `i32`, saturating rather than wrapping — real
-/// display dimensions sit far below `i32::MAX`, so that branch is unreachable.
-fn dim_i32(v: u32) -> i32 {
-    i32::try_from(v).unwrap_or(i32::MAX)
-}
-
 /// One-shot off-screen recovery, run from the first `WindowEvent::Resized` — winit emits a
 /// synthetic one on first map, by which point `available_monitors()` is populated. A
-/// restored, non-maximized rect overlapping no connected monitor is re-centred so it stays
+/// restored, non-maximized window with too little area visible is re-centred so it stays
 /// reachable, the custom titlebar offering no native "move window" affordance.
 ///
 /// No-op on Wayland, where `outer_position()` errors and the compositor never places a
 /// window off-screen, and while maximized, the WM remapping those itself.
 pub fn ensure_on_screen(w: &WinitWindow, reading: WindowReading) {
     static DONE: Once = Once::new();
-    if reading.is_minimized() {
-        return;
-    }
-    let mut first = false;
-    DONE.call_once(|| first = true);
-    if !first {
+    if DONE.is_completed() || reading.is_minimized() {
         return;
     }
 
     if reading.is_maximized() {
+        DONE.call_once(|| {});
         return;
     }
     let Ok(pos) = w.outer_position() else {
         return; // Wayland — position is compositor-managed.
     };
-    let size = w.outer_size();
-    let (wx, wy) = (pos.x, pos.y);
-    let (ww, wh) = (dim_i32(size.width), dim_i32(size.height));
-
-    let overlaps = w.available_monitors().any(|m| {
-        let mp = m.position();
-        let ms = m.size();
-        wx < mp.x + dim_i32(ms.width)
-            && wx + ww > mp.x
-            && wy < mp.y + dim_i32(ms.height)
-            && wy + wh > mp.y
-    });
-    if overlaps {
-        return;
-    }
-
     let Some(target) = w.primary_monitor().or_else(|| w.available_monitors().next()) else {
+        // Retry a later resize if the OS has not reported a monitor yet.
         return;
     };
-    let mp = target.position();
-    let ms = target.size();
-    let cx = mp.x + (dim_i32(ms.width) - ww).max(0) / 2;
-    let cy = mp.y + (dim_i32(ms.height) - wh).max(0) / 2;
-    w.set_outer_position(WinitPhysicalPosition::new(cx, cy));
-    log::info!("restored window was off-screen; re-centered to ({cx}, {cy})");
+    // Complete the guard before moving the window, which can synchronously deliver native events.
+    DONE.call_once(|| {});
+    let size = w.outer_size();
+    let window = ScreenRect { at: pos, size };
+    let reachable = w.available_monitors().any(|m| {
+        let monitor = ScreenRect { at: m.position(), size: m.size() };
+        window.is_reachable_on(monitor, m.scale_factor())
+    });
+    if !reachable {
+        let mp = target.position();
+        let ms = target.size();
+        let dx = i32::try_from(ms.width.saturating_sub(size.width) / 2).unwrap_or(i32::MAX);
+        let dy = i32::try_from(ms.height.saturating_sub(size.height) / 2).unwrap_or(i32::MAX);
+        let cx = mp.x.saturating_add(dx);
+        let cy = mp.y.saturating_add(dy);
+        w.set_outer_position(WinitPhysicalPosition::new(cx, cy));
+        log::info!("restored window was off-screen; re-centered to ({cx}, {cy})");
+    }
 }
 
 /// Snapshot the live geometry mirror into `settings`. A no-op if no `Resized` / `Moved`
