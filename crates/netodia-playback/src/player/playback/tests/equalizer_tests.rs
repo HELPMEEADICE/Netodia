@@ -4,12 +4,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::{
-    BAND_FREQS, EqShared, EqSource, MAX_GAIN_DB, MAX_PREAMP_DB, MIN_GAIN_DB, MIN_PREAMP_DB,
-    NUM_BANDS, PRESETS, clamp_gain, clamp_preamp, normalize_gains, preset_index,
+    BAND_FREQS, EqShared, EqSource, LIMITER_CEILING_DB, Limiter, MAX_GAIN_DB, MAX_PREAMP_DB,
+    MIN_GAIN_DB, MIN_PREAMP_DB, NUM_BANDS, PRESETS, clamp_gain, clamp_preamp, normalize_gains,
+    preset_index,
 };
 use crate::player::playback::crossfade::FadeShared;
+use crate::player::playback::dsp::db_to_linear;
 use crate::player::playback::replaygain::{ReplayGainShared, RgMode, TrackReplayGain};
-use crate::player::playback::tests::helpers::{TestSource, approx_eq as approx, bits};
+use crate::player::playback::tests::helpers::{TestSource, approx_eq as approx, bits, fill_sine};
 use netodia_audio::player::source::audio::AudioSource;
 
 // --- helpers ---------------------------------------------------------------
@@ -246,6 +248,51 @@ fn limiter_keeps_heavy_boost_within_full_scale() {
 }
 
 #[test]
+fn boosted_presets_keep_loud_tones_below_full_scale() {
+    let ceiling = db_to_linear(LIMITER_CEILING_DB);
+    for preset in PRESETS.iter().skip(1) {
+        let frequency = BAND_FREQS
+            .into_iter()
+            .zip(preset.gains)
+            .max_by(|(_, lhs), (_, rhs)| lhs.total_cmp(rhs))
+            .map_or(BAND_FREQS[0], |(frequency, _)| frequency);
+        let mut input = vec![0.0; 4096];
+        fill_sine(&mut input, frequency, 44_100.0, 0.99);
+
+        let out = run_eq(&preset.gains, true, input, 1);
+        let peak = out.into_iter().map(f32::abs).fold(0.0, f32::max);
+        assert!((0.7..=ceiling + 1e-6).contains(&peak), "{} peak: {peak}", preset.name);
+    }
+}
+
+#[test]
+fn limiter_keeps_stereo_balance_on_the_first_loud_frame() {
+    let shared = EqShared::new(true, &[0.0; NUM_BANDS]);
+    shared.set_preamp(MAX_PREAMP_DB);
+    let out: Vec<f32> = EqSource::new(
+        TestSource::new(vec![1.0, -0.25], 2, 44_100),
+        shared,
+        ReplayGainShared::new(),
+        TrackReplayGain::default(),
+        FadeShared::idle(),
+    )
+    .collect();
+
+    assert!((0.7..=db_to_linear(LIMITER_CEILING_DB)).contains(&out[0]));
+    assert!(approx(out[1], -0.25 * out[0]), "one gain must apply to both channels: {out:?}");
+}
+
+#[test]
+fn small_peak_change_near_ceiling_does_not_jump_in_gain() {
+    // Compare two first frames from the same initial gain, with peaks just
+    // either side of the ceiling. A hard switch jumps to the target between them.
+    let ceiling = db_to_linear(LIMITER_CEILING_DB);
+    let below = Limiter::new(44_100.0).process(ceiling - 0.001);
+    let above = Limiter::new(44_100.0).process(ceiling + 0.001);
+    assert!((below - above).abs() < 0.005, "gain jumped from {below} to {above}");
+}
+
+#[test]
 fn limiter_timing_is_channel_count_independent() {
     // The limiter updates once per interleaved frame, so its attack/release time
     // constants must depend only on the per-channel sample rate — NOT the channel
@@ -260,7 +307,8 @@ fn limiter_timing_is_channel_count_independent() {
         // Boost preamp → peak well above full scale, so the limiter engages and
         // its gain envelope (the thing driven by the time constants) actually moves.
         shared.set_preamp(MAX_PREAMP_DB);
-        let samples = vec![1.0_f32; FRAMES * usize::from(channels)];
+        let mut samples = vec![0.125_f32; FRAMES * usize::from(channels)];
+        samples[..FRAMES / 2 * usize::from(channels)].fill(1.0);
         EqSource::new(
             TestSource::new(samples, channels, 44_100),
             shared,
@@ -276,12 +324,8 @@ fn limiter_timing_is_channel_count_independent() {
     assert_eq!(mono.len(), FRAMES);
     assert_eq!(stereo.len(), FRAMES * 2);
 
-    // The envelope must actually move (limiter engaged), else the test is vacuous.
-    assert_ne!(
-        mono.first().map(|s| s.to_bits()),
-        mono.last().map(|s| s.to_bits()),
-        "limiter must attenuate over time for this test to be meaningful"
-    );
+    // The gain must recover during the quiet half for this test to check release timing.
+    assert!(mono[FRAMES / 2] < mono[FRAMES - 1], "limiter gain must recover over time");
 
     for (frame, (m, s)) in mono.iter().zip(stereo.chunks_exact(2)).enumerate() {
         assert_eq!(

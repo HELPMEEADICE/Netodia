@@ -56,11 +56,11 @@ const GAIN_EPSILON_DB: f32 = 0.05;
 /// a flat EQ with no preamp can still take the bit-identical bypass path.
 const PREAMP_EPSILON_DB: f32 = 0.01;
 
-// Safety limiter, taken from rodio's general-purpose `LimitSettings::default()`:
-// transparent until near full scale, then it pins peaks at the threshold. Runs
-// in the active path only, so EQ-off audio is never touched.
+// The soft knee starts below full scale. As the predicted peak approaches
+// the ceiling, move toward the target early enough to leave conversion headroom.
 const LIMITER_THRESHOLD_DB: f32 = -1.0;
 const LIMITER_KNEE_DB: f32 = 4.0;
+const LIMITER_CEILING_DB: f32 = -0.5;
 const LIMITER_ATTACK_S: f32 = 0.005;
 const LIMITER_RELEASE_S: f32 = 0.100;
 
@@ -215,9 +215,9 @@ fn smoothing_coeff(time_s: f32, rate: f32) -> f32 {
 }
 
 /// Soft-knee feed-forward peak limiter: one gain per frame from the frame's
-/// peak, smoothed with separate attack/release, so boosts are turned down
-/// cleanly rather than hard-clipped. The gain is coupled across channels to
-/// preserve stereo imaging — rodio's design (Giannoulis et al. 2012).
+/// peak, smoothed with separate attack and release. Near the ceiling the
+/// gain blends into the soft knee's target to catch fast peaks smoothly.
+/// The gain is coupled across channels to preserve stereo imaging.
 struct Limiter {
     /// Smoothed linear gain (≤ 1.0); starts at unity.
     gain: f32,
@@ -232,6 +232,7 @@ struct Limiter {
     /// The threshold as a linear magnitude, which above the knee *is* the numerator of the
     /// gain. See [`Self::target_gain`].
     threshold_linear: f32,
+    ceiling_linear: f32,
 }
 
 impl Limiter {
@@ -243,6 +244,7 @@ impl Limiter {
             knee_low_linear: db_to_linear(LIMITER_THRESHOLD_DB - LIMITER_KNEE_DB / 2.0),
             knee_high_linear: db_to_linear(LIMITER_THRESHOLD_DB + LIMITER_KNEE_DB / 2.0),
             threshold_linear: db_to_linear(LIMITER_THRESHOLD_DB),
+            ceiling_linear: db_to_linear(LIMITER_CEILING_DB),
         }
     }
 
@@ -272,12 +274,25 @@ impl Limiter {
         db_to_linear(-(k * k) / (2.0 * LIMITER_KNEE_DB))
     }
 
-    /// Advance the smoothed gain toward this frame's target: fast attack as the
-    /// level rises, slow release as it falls.
+    /// Advance the gain toward this frame's target and catch fast peaks during attack.
     fn process(&mut self, peak: f32) -> f32 {
         let target = self.target_gain(peak);
         let coeff = if target < self.gain { self.attack_coeff } else { self.release_coeff };
-        self.gain = coeff.mul_add(self.gain, (1.0 - coeff) * target);
+        let smoothed = coeff.mul_add(self.gain, (1.0 - coeff) * target);
+        let predicted = peak * smoothed;
+        self.gain = if predicted <= self.threshold_linear {
+            smoothed
+        } else if predicted < self.ceiling_linear {
+            // Both gains keep this peak under the ceiling here. A smoothstep
+            // blend avoids a gain jump at either edge.
+            let position =
+                (predicted - self.threshold_linear) / (self.ceiling_linear - self.threshold_linear);
+            let blend = position * position * (3.0 - 2.0 * position);
+            (target - smoothed).mul_add(blend, smoothed)
+        } else {
+            target
+        };
+        // Keep the applied gain in the envelope so subsequent frames release from it.
         self.gain
     }
 }
@@ -670,9 +685,8 @@ impl<S: AudioSource> EqSource<S> {
             1.0
         };
         for s in &mut self.frame[..self.frame_len] {
-            // The clamp catches the brief feed-forward overshoot before the
-            // gain settles. The ramp multiplies *after* it, which is what bounds
-            // the sum of two overlapping decks at unity.
+            // Keep the final sample bound before the ramp, so the sum of
+            // two overlapping decks stays within unity.
             *s = (*s * gain).clamp(-1.0, 1.0) * fade_g;
         }
 
