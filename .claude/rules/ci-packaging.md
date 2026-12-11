@@ -65,8 +65,9 @@ and package every format for that target. BINARY must point at
 target/<target-triple>/release/Netodia because the Linux package scripts consume that environment
 variable. Keep artifact names compatible with scripts/build-latest-json.py's PLATFORM_PATTERNS.
 
-Release packages are minisign-signed and carry build provenance attestations. After all matrix
-slots finish, publish verifies signatures, generates and signs latest.json from the final published
+Release packages are minisign-signed and uploaded by the build jobs. A separate provenance job
+attests the uploaded packages, so retrying it reuses completed builds. Then publish verifies
+signatures, generates and signs latest.json from the final published
 release notes, creates SHA256SUMS.txt, and uploads them with the packages. Release publishing
 requires MINISIGN_SECRET_KEY (the entire secret key file encoded as base64) and MINISIGN_PASSWORD
 repository secrets. The release-signing preflight signs a small payload and verifies it against
@@ -74,7 +75,9 @@ assets/updater-pubkey.b64 before any matrix build starts, catching missing secre
 and mismatched key pairs. Manual
 dispatches run the build matrix independently of CI, then expose unsigned package files as Actions
 artifacts for 30 days; each package is uploaded as a separate unarchived Actions artifact.
-Release signatures are separate artifacts too. Manual runs do not update a Release or the updater manifest.
+Release signatures are separate artifacts too. A manual dispatch can opt into republishing by
+selecting an existing published release's tag and setting republish to true. Ordinary manual
+builds leave the Release and the updater manifest untouched.
 
 Every external action is SHA-pinned with a trailing version comment. Use .github/actions/setup-rust
 for every job that compiles Rust; it installs the version and components from rust-toolchain.toml.

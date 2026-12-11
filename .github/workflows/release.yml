@@ -4,34 +4,53 @@ on:
   # Build after a release is published. Draft releases are built when published.
   release:
     types: [published]
-  # Manual runs create downloadable Actions artifacts and never touch a Release.
+  # Manual runs only publish when explicitly rebuilding a published tag.
   workflow_dispatch:
+    inputs:
+      republish:
+        description: Rebuild and upload assets for the selected published release tag
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: netodia-build-${{ github.event.release.tag_name || format('manual-{0}', github.run_number) }}
+  group: netodia-build-${{ github.event.release.tag_name || (inputs.republish && github.ref_name) || format('manual-{0}', github.run_number) }}
   cancel-in-progress: false
 
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
+  RELEASE_TAG: ${{ github.event.release.tag_name || (inputs.republish && github.ref_name) || '' }}
+  TAG: ${{ github.event.release.tag_name || (inputs.republish && github.ref_name) || format('manual-{0}', github.run_number) }}
 
 jobs:
   release-signing:
     name: Release signing preflight
     runs-on: ubuntu-latest
     steps:
-      - name: Skip signing for non-release events
-        if: github.event_name != 'release'
-        run: echo "Release signing is only required for published releases."
+      - name: Require a published release tag for manual republishing
+        if: inputs.republish
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ "$GITHUB_REF_TYPE" != tag ]]; then
+            echo "::error::Select the tag of an existing published release."
+            exit 1
+          fi
+          draft=$(gh release view --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft -- "$RELEASE_TAG")
+          if [[ "$draft" != false ]]; then
+            echo "::error::The selected release must already be published."
+            exit 1
+          fi
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: github.event_name == 'release'
+        if: env.RELEASE_TAG != ''
 
       - name: Require release signing secrets
-        if: github.event_name == 'release'
+        if: env.RELEASE_TAG != ''
         shell: bash
         env:
           KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
@@ -49,23 +68,21 @@ jobs:
           fi
 
       - uses: ./.github/actions/install-minisign
-        if: github.event_name == 'release'
+        if: env.RELEASE_TAG != ''
 
       - name: Prepare signing test version
-        if: github.event_name == 'release'
+        if: env.RELEASE_TAG != ''
         id: metadata
         shell: bash
-        env:
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
         run: python scripts/prepare-release.py
 
       - name: Create signing test payload
-        if: github.event_name == 'release'
+        if: env.RELEASE_TAG != ''
         shell: bash
         run: printf 'Netodia release signing preflight\n' > "$RUNNER_TEMP/netodia-signing-check"
 
       - uses: ./.github/actions/minisign-sign
-        if: github.event_name == 'release'
+        if: env.RELEASE_TAG != ''
         with:
           key: ${{ secrets.MINISIGN_SECRET_KEY }}
           password: ${{ secrets.MINISIGN_PASSWORD }}
@@ -73,24 +90,21 @@ jobs:
           trusted-comment: version=${{ steps.metadata.outputs.version }} preflight=true
 
       - uses: ./.github/actions/minisign-verify
-        if: github.event_name == 'release'
+        if: env.RELEASE_TAG != ''
         with:
           signatures: ${{ runner.temp }}/netodia-signing-check.minisig
 
       - name: Clean signing test payload
-        if: always() && github.event_name == 'release'
+        if: always() && env.RELEASE_TAG != ''
         shell: bash
         run: rm -f "$RUNNER_TEMP/netodia-signing-check" "$RUNNER_TEMP/netodia-signing-check.minisig"
 
   build:
     name: ${{ matrix.os }} (${{ matrix.arch }})
-    if: github.event_name == 'release' || github.event_name == 'workflow_dispatch'
     needs: [release-signing]
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
-      id-token: write
-      attestations: write
     strategy:
       fail-fast: false
       matrix:
@@ -100,7 +114,6 @@ jobs:
           - { target: x86_64-pc-windows-msvc,    runner: windows-2025-vs2026, os: windows, arch: x86_64 }
           - { target: aarch64-pc-windows-msvc,   runner: windows-11-arm,      os: windows, arch: aarch64 }
     env:
-      TAG: ${{ github.event.release.tag_name || format('manual-{0}', github.run_number) }}
       ARCH: ${{ matrix.arch }}
       BINARY: target/${{ matrix.target }}/release/Netodia
       LASTFM_API_KEY: ${{ secrets.LASTFM_API_KEY }}
@@ -112,8 +125,6 @@ jobs:
       - name: Prepare build version
         id: metadata
         shell: bash
-        env:
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
         run: python scripts/prepare-release.py
 
       - uses: ./.github/actions/linux-system-deps
@@ -128,7 +139,7 @@ jobs:
 
       # Only workspace versions changed; keep third-party dependencies locked.
       - name: Synchronize release workspace lockfile
-        if: github.event_name == 'release'
+        if: env.RELEASE_TAG != ''
         run: cargo update --workspace
 
       - name: Build Netodia (Windows)
@@ -216,23 +227,11 @@ jobs:
           Compress-Archive -Path (Join-Path $bundle "*") `
             -DestinationPath "netodia-$env:TAG-$env:ARCH-windows.zip" -CompressionLevel Optimal -Force
 
-      - name: Generate build provenance attestation
-        if: github.event_name == 'release'
-        uses: actions/attest-build-provenance@0f67c3f4856b2e3261c31976d6725780e5e4c373 # v4.1.1
-        with:
-          subject-path: |
-            netodia-*.tar.gz
-            netodia-*.AppImage
-            netodia-*.rpm
-            netodia-*.deb
-            netodia-*.msi
-            netodia-*.zip
-
       - uses: ./.github/actions/install-minisign
-        if: github.event_name == 'release'
+        if: env.RELEASE_TAG != ''
 
       - uses: ./.github/actions/minisign-sign
-        if: github.event_name == 'release'
+        if: env.RELEASE_TAG != ''
         with:
           key: ${{ secrets.MINISIGN_SECRET_KEY }}
           password: ${{ secrets.MINISIGN_PASSWORD }}
@@ -249,7 +248,7 @@ jobs:
           if-no-files-found: error
 
       - name: Upload Linux tarball signature
-        if: matrix.os == 'linux' && github.event_name == 'release'
+        if: matrix.os == 'linux' && env.RELEASE_TAG != ''
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           path: netodia-*.tar.gz.minisig
@@ -267,7 +266,7 @@ jobs:
           if-no-files-found: error
 
       - name: Upload AppImage signature
-        if: matrix.os == 'linux' && github.event_name == 'release'
+        if: matrix.os == 'linux' && env.RELEASE_TAG != ''
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           path: netodia-*.AppImage.minisig
@@ -285,7 +284,7 @@ jobs:
           if-no-files-found: error
 
       - name: Upload RPM signature
-        if: matrix.os == 'linux' && github.event_name == 'release'
+        if: matrix.os == 'linux' && env.RELEASE_TAG != ''
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           path: netodia-*.rpm.minisig
@@ -303,7 +302,7 @@ jobs:
           if-no-files-found: error
 
       - name: Upload deb signature
-        if: matrix.os == 'linux' && github.event_name == 'release'
+        if: matrix.os == 'linux' && env.RELEASE_TAG != ''
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           path: netodia-*.deb.minisig
@@ -321,7 +320,7 @@ jobs:
           if-no-files-found: error
 
       - name: Upload MSI signature
-        if: matrix.os == 'windows' && github.event_name == 'release'
+        if: matrix.os == 'windows' && env.RELEASE_TAG != ''
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           path: netodia-*.msi.minisig
@@ -339,7 +338,7 @@ jobs:
           if-no-files-found: error
 
       - name: Upload portable ZIP signature
-        if: matrix.os == 'windows' && github.event_name == 'release'
+        if: matrix.os == 'windows' && env.RELEASE_TAG != ''
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           path: netodia-*.zip.minisig
@@ -347,15 +346,52 @@ jobs:
           retention-days: 30
           if-no-files-found: error
 
+  provenance:
+    name: Attest release packages
+    if: github.event_name == 'release' || inputs.republish
+    needs: [build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          path: artifacts
+          merge-multiple: true
+          skip-decompress: true
+
+      # A rerun of this job reuses the packages from the successful build jobs.
+      - name: Generate build provenance attestation
+        id: provenance
+        continue-on-error: true
+        uses: actions/attest-build-provenance@0f67c3f4856b2e3261c31976d6725780e5e4c373 # v4.1.1
+        with: &provenance_inputs
+          subject-path: |
+            artifacts/netodia-*.tar.gz
+            artifacts/netodia-*.AppImage
+            artifacts/netodia-*.rpm
+            artifacts/netodia-*.deb
+            artifacts/netodia-*.msi
+            artifacts/netodia-*.zip
+
+      - name: Wait before retrying build provenance
+        if: steps.provenance.outcome == 'failure'
+        shell: bash
+        run: sleep 60
+
+      - name: Retry build provenance attestation
+        if: steps.provenance.outcome == 'failure'
+        uses: actions/attest-build-provenance@0f67c3f4856b2e3261c31976d6725780e5e4c373 # v4.1.1
+        with: *provenance_inputs
+
   publish:
     name: Upload release assets
-    if: github.event_name == 'release'
-    needs: build
+    needs: [provenance]
     runs-on: ubuntu-latest
     permissions:
       contents: write
-    env:
-      TAG: ${{ github.event.release.tag_name }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -374,8 +410,6 @@ jobs:
       - name: Prepare manifest version
         id: metadata
         shell: bash
-        env:
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
         run: python scripts/prepare-release.py
 
       - name: Capture release notes

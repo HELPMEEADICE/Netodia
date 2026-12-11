@@ -58,12 +58,18 @@ class PrepareReleaseTests(unittest.TestCase):
         )
         self.assertEqual(self.output.read_text(), "version=0.1.1\n")
 
-    def test_manual_build_preserves_manifest_even_with_a_tag(self):
-        result = self.run_script("workflow_dispatch", "v0.1.1")
+    def test_manual_build_without_republish_preserves_manifest(self):
+        result = self.run_script("workflow_dispatch", "")
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.manifest.read_bytes(), MANIFEST)
         self.assertEqual(self.output.read_text(), "version=0.1.0\n")
+
+    def test_manual_republish_uses_the_release_tag(self):
+        result = self.run_script("workflow_dispatch", "v0.1.1")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.output.read_text(), "version=0.1.1\n")
 
     def test_valid_semver_tags(self):
         for tag in ("v0.0.0", "v2.10.3", "v1.2.3-rc.1", "v1.2.3+build.4"):
