@@ -217,9 +217,11 @@ jobs:
             -DestinationPath "netodia-$env:TAG-$env:ARCH-windows.zip" -CompressionLevel Optimal -Force
 
       - name: Generate build provenance attestation
+        id: provenance
         if: github.event_name == 'release'
+        continue-on-error: true
         uses: actions/attest-build-provenance@0f67c3f4856b2e3261c31976d6725780e5e4c373 # v4.1.1
-        with:
+        with: &provenance_inputs
           subject-path: |
             netodia-*.tar.gz
             netodia-*.AppImage
@@ -227,6 +229,17 @@ jobs:
             netodia-*.deb
             netodia-*.msi
             netodia-*.zip
+
+      # Let transient Sigstore failures clear before trying the same packages again.
+      - name: Wait before retrying build provenance
+        if: steps.provenance.outcome == 'failure'
+        shell: bash
+        run: sleep 30
+
+      - name: Retry build provenance attestation
+        if: steps.provenance.outcome == 'failure'
+        uses: actions/attest-build-provenance@0f67c3f4856b2e3261c31976d6725780e5e4c373 # v4.1.1
+        with: *provenance_inputs
 
       - uses: ./.github/actions/install-minisign
         if: github.event_name == 'release'
