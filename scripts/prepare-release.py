@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Use the published release tag as the workspace version in the CI checkout.
+"""Use RELEASE_TAG as the workspace version for publishing or republishing.
 
 Manual builds keep the committed version. Release builds run `cargo update
 --workspace` afterwards to synchronize workspace entries in Cargo.lock while
@@ -24,10 +24,10 @@ RELEASE_TAG = re.compile(
 )
 
 
-def prepare_version(manifest: Path, event: str, tag: str) -> str:
+def prepare_version(manifest: Path, tag: str | None) -> str:
     text = manifest.read_text(encoding="utf-8")
     version = tomllib.loads(text)["workspace"]["package"]["version"]
-    if event != "release":
+    if tag is None:
         return version
 
     match = RELEASE_TAG.fullmatch(tag)
@@ -53,12 +53,11 @@ def prepare_version(manifest: Path, event: str, tag: str) -> str:
 
 
 def main() -> None:
+    tag = os.environ.get("RELEASE_TAG", "")
+    if not tag and os.environ.get("GITHUB_EVENT_NAME") != "release":
+        tag = None
     try:
-        version = prepare_version(
-            Path("Cargo.toml"),
-            os.environ.get("GITHUB_EVENT_NAME", ""),
-            os.environ.get("RELEASE_TAG", ""),
-        )
+        version = prepare_version(Path("Cargo.toml"), tag)
     except (KeyError, OSError, ValueError) as error:
         print(f"::error::{error}", file=sys.stderr)
         sys.exit(1)

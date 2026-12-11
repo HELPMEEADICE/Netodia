@@ -306,6 +306,8 @@ fn release_builds_each_target_once_without_a_ci_gate() {
     let src = std::fs::read_to_string(&path).unwrap_or_default();
     assert!(!src.is_empty(), "unreadable or empty: {}", path.display());
     assert_eq!(workflow_job_needs(&src, "build"), vec!["release-signing"]);
+    assert_eq!(workflow_job_needs(&src, "provenance"), vec!["build"]);
+    assert_eq!(workflow_job_needs(&src, "publish"), vec!["provenance"]);
     assert!(src.contains("  release:\n    types: [published]"));
     assert!(src.contains("  workflow_dispatch:"));
     assert!(!src.contains("  pull_request:"));
