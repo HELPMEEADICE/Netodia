@@ -3,7 +3,7 @@
 [![License: AGPL-3.0-or-later](https://img.shields.io/badge/License-AGPL--3.0--or--later-blue.svg)](LICENSE)
 [![Rust](https://img.shields.io/badge/Built%20with-Rust-orange.svg)](https://www.rust-lang.org/)
 
-**Netodia 是一款基于 [Melodia](https://github.com/KenanSalar/Melodia) 修改的第三方网易云音乐桌面客户端。**它使用 Rust 和 Slint 构建，在 Melodia 的桌面音乐播放器基础上整合了网易云音乐账号、曲库浏览和在线播放功能，同时保留本地音乐管理与播放能力。
+**Netodia 是一款基于 [Melodia](https://github.com/KenanSalar/Tunebirch) 修改的第三方网易云音乐桌面客户端。**它使用 Rust 和 Slint 构建，在 Melodia 的桌面音乐播放器基础上整合了网易云音乐账号、曲库浏览和在线播放功能，同时保留本地音乐管理与播放能力。
 
 > **第三方项目声明**：Netodia 由社区独立开发，与网易云音乐及其关联公司无隶属、授权或官方支持关系。网易云音乐的账号、接口、曲库和播放权限由相关服务提供方管理；服务规则或接口变化可能影响部分功能。请遵守相关服务条款并合理使用。
 
@@ -54,8 +54,10 @@ sudo dnf install fontconfig-devel freetype-devel alsa-lib-devel \
 
 ## 项目来源与许可
 
-Netodia 基于 [Kenan Salar 的 Melodia](https://github.com/KenanSalar/Melodia) 修改。感谢 Melodia 项目及其贡献者提供的基础播放器实现。
+Netodia 是 [Kenan Salar 的 Melodia（现名 Tunebirch）](https://github.com/KenanSalar/Tunebirch) 的修改版。[2026-10-14 的提交](https://github.com/HELPMEEADICE/Netodia/commit/49c3451b7ec4d71cd7952462eef5c8faa11e3024)确立了 Netodia 的名称和独立应用数据目录。感谢 Melodia 项目及其贡献者提供的基础播放器实现。
 
-Netodia 按 [GNU Affero 通用公共许可证 v3 或更高版本（AGPL-3.0-or-later）](LICENSE) 发布。分发或修改本项目时，请遵守许可证要求；随项目提供的第三方组件许可文本见 [`licenses/`](licenses/)。
+Copyright (C) 2026 Kenan Salar
+
+Netodia 按 [GNU Affero 通用公共许可证 v3 或更高版本（AGPL-3.0-or-later）](LICENSE) 发布，并在适用法律允许的范围内**不提供任何担保**。分发或修改本项目时，请遵守许可证要求；随项目提供的第三方组件许可文本见 [`licenses/`](licenses/)。
 
 网易云音乐及相关商标、服务和内容归其各自权利人所有，本项目不主张相关权利。
