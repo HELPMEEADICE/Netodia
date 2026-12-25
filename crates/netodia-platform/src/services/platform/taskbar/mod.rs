@@ -1,11 +1,11 @@
 //! Windows taskbar thumbnail: the transport buttons under it and the cover it previews.
 //!
-//! **The preview is the current song's cover or the shell's own, never a capture of ours.** With a
-//! cover the window asks DWM for an iconic representation and supplies the bitmap; without one it
-//! hands the thumbnail back to DWM's live view of the window.
+//! With a cover, iconic mode makes us responsible for both the small thumbnail (cover)
+//! and full-size Peek (app logo). Without a cover DWM provides both views.
 
 mod bitmap;
 mod glyphs;
+mod peek;
 
 use std::cell::RefCell;
 use std::ffi::c_void;
@@ -26,8 +26,9 @@ use windows::Win32::UI::Shell::{
     TaskbarList,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    HICON, RegisterWindowMessageW, SM_CXSMICON, WM_COMMAND, WM_DPICHANGED,
-    WM_DWMSENDICONICTHUMBNAIL, WM_NCDESTROY, WM_SETTINGCHANGE,
+    HICON, RegisterWindowMessageW, SIZE_MINIMIZED, SM_CXSMICON, WM_COMMAND, WM_DPICHANGED,
+    WM_DWMSENDICONICLIVEPREVIEWBITMAP, WM_DWMSENDICONICTHUMBNAIL, WM_NCDESTROY, WM_SETTINGCHANGE,
+    WM_SIZE,
 };
 use windows::core::{BOOL, w};
 
@@ -113,6 +114,8 @@ struct State {
     cover: Option<Cover>,
     /// The largest thumbnail DWM last asked for, so a new cover can go straight in at it.
     requested_size: Option<(u32, u32)>,
+    /// Minimized windows may report an empty client rect during Peek.
+    client_size: Option<(u32, u32)>,
 }
 
 /// Install or update the toolbar and the preview. Must be called on the window's UI thread with a
@@ -133,6 +136,7 @@ pub fn update(hwnd: *mut c_void, thumbnail: &Thumbnail, callback: Callback) {
         unsafe { (*(data as *const Shared)).clone() }
     } else {
         let Some(state) = create_state(callback) else { return };
+        state.borrow_mut().client_size = peek::client_size(hwnd);
         let data = Box::into_raw(Box::new(state.clone()));
         // SAFETY: data is owned by the subclass until WM_NCDESTROY, or reclaimed on failure.
         if !unsafe { SetWindowSubclass(hwnd, Some(window_proc), SUBCLASS_ID, data as usize) }
@@ -242,6 +246,7 @@ fn create_state(callback: Callback) -> Option<Shared> {
         added: false,
         cover: None,
         requested_size: None,
+        client_size: None,
     })))
 }
 
@@ -435,6 +440,16 @@ unsafe extern "system" fn window_proc(
         if let Some(cover) = cover {
             send_cover(hwnd, &cover, max_width, max_height);
             return LRESULT(0);
+        }
+    } else if msg == WM_DWMSENDICONICLIVEPREVIEWBITMAP {
+        let size = state.borrow().client_size;
+        let has_cover = state.borrow().cover.is_some();
+        if has_cover && peek::send(hwnd, size) {
+            return LRESULT(0);
+        }
+    } else if msg == WM_SIZE && wparam.0 != SIZE_MINIMIZED as usize {
+        if let Some(size) = peek::client_size(hwnd) {
+            state.borrow_mut().client_size = Some(size);
         }
     } else if msg == WM_DPICHANGED {
         // The size DWM asked for belonged to the old scale.

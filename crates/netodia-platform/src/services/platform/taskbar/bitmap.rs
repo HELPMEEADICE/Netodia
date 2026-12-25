@@ -30,12 +30,27 @@ impl Drop for Icon {
 }
 
 /// A 32-bit top-down DIB section holding `bgra`, which must be exactly `width` × `height` pixels.
-#[allow(unsafe_code, reason = "create a DIB section and fill the pixels GDI allocated for it")]
 pub(super) fn dib_section(width: u32, height: u32, bgra: &[u8]) -> Option<Bitmap> {
-    if bgra.len() != 4 * width as usize * height as usize {
+    if Some(bgra.len()) != byte_len(width, height) {
         log::warn!("taskbar: a {width}x{height} bitmap was handed {} bytes", bgra.len());
         return None;
     }
+    draw_section(width, height, |bits| bits.copy_from_slice(bgra))
+}
+
+fn byte_len(width: u32, height: u32) -> Option<usize> {
+    let len = (width as usize).checked_mul(height as usize)?.checked_mul(4)?;
+    (len > 0 && isize::try_from(len).is_ok()).then_some(len)
+}
+
+/// Paint directly into GDI memory so Peek needs only one window-sized allocation.
+#[allow(unsafe_code, reason = "create a DIB section and fill the pixels GDI allocated for it")]
+pub(super) fn draw_section(
+    width: u32,
+    height: u32,
+    draw: impl FnOnce(&mut [u8]),
+) -> Option<Bitmap> {
+    let len = byte_len(width, height)?;
     let info = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
             biSize: u32::try_from(size_of::<BITMAPINFOHEADER>()).ok()?,
@@ -64,9 +79,14 @@ pub(super) fn dib_section(width: u32, height: u32, bgra: &[u8]) -> Option<Bitmap
     if bits.is_null() {
         return None;
     }
-    // SAFETY: a 32-bit section of these dimensions owns exactly `bgra.len()` bytes at `bits`, and
+    // SAFETY: a 32-bit section of these dimensions owns exactly `len` bytes at `bits`, and
     // nothing else can reach them before `section` is returned.
-    unsafe { std::slice::from_raw_parts_mut(bits.cast::<u8>(), bgra.len()) }.copy_from_slice(bgra);
+    let pixels = unsafe {
+        let data = bits.cast::<u8>();
+        data.write_bytes(0, len);
+        std::slice::from_raw_parts_mut(data, len)
+    };
+    draw(pixels);
     Some(section)
 }
 
