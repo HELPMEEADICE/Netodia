@@ -4,7 +4,8 @@
 mod client;
 pub mod crypto;
 pub mod endpoints;
-pub use client::{Client, QrStatus};
+mod ncbl;
+pub use client::{Client, ListenEvent, QrStatus};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

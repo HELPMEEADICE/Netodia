@@ -24,6 +24,7 @@ futures-util.workspace = true
 log.workspace = true
 aes.workspace = true
 aes-gcm.workspace = true
+chacha20.workspace = true
 base64.workspace = true
 md-5.workspace = true
 num-bigint.workspace = true

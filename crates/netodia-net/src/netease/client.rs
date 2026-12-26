@@ -16,6 +16,9 @@ use tokio::sync::{Mutex, RwLock};
 use super::endpoints::{self as ep, Endpoint, Protocol};
 use super::{Error, Result, crypto};
 
+mod listening;
+pub use listening::ListenEvent;
+
 #[cfg(test)]
 #[path = "tests/library_tests.rs"]
 mod library_tests;
@@ -157,11 +160,7 @@ impl Client {
             Protocol::Eapi => {
                 data["header"] = headers;
                 (
-                    if endpoint.path == ep::WEBLOG.path {
-                        "https://clientlog.music.163.com"
-                    } else {
-                        "https://interfacepc.music.163.com"
-                    },
+                    "https://interfacepc.music.163.com",
                     endpoint.path.replacen("/api/", "/eapi/", 1),
                     crypto::eapi(endpoint.path, &data)?,
                 )
@@ -211,13 +210,7 @@ impl Client {
         csrf: &str,
         now: u128,
     ) -> (String, Value, &'static str) {
-        // The reporting service uses the macOS desktop profile, as in API Enhanced and
-        // YesPlayMusic. The ordinary EAPI host/profile does not record listening history.
-        let (os, appver, osver, channel, user_agent) = if endpoint.path == ep::WEBLOG.path {
-            ("osx", "3.1.10.5100", "15.5", "netease", WEAPI_UA)
-        } else {
-            request_profile(endpoint.protocol)
-        };
+        let (os, appver, osver, channel, user_agent) = request_profile(endpoint.protocol);
         let build_version = (now / 1000).to_string();
         let mut request_cookies = cookies.clone();
         for (name, value) in [
@@ -404,30 +397,6 @@ impl Client {
             json!({"username":crypto::anonymous_username(&self.device_id)}),
         )
         .await?;
-        Ok(())
-    }
-
-    /// Submit one actual listen. Writes are deliberately not retried: a lost acknowledgement
-    /// must not turn into a duplicate listen. Keep both logs in the same account generation.
-    pub async fn report_listen(&self, song_id: i64, seconds: u64) -> Result<()> {
-        if song_id <= 0 || seconds == 0 {
-            return Err(Error::InvalidResponse);
-        }
-        let generation = self.generation();
-        if self.cookies.read().await.get("MUSIC_U").is_none_or(String::is_empty) {
-            return Err(Error::Authentication);
-        }
-        for action in ["startplay", "play"] {
-            if generation != self.generation() {
-                return Err(Error::Cancelled);
-            }
-            self.request_in_generation(
-                ep::WEBLOG,
-                listen_log(action, song_id, seconds)?,
-                generation,
-            )
-            .await?;
-        }
         Ok(())
     }
 
@@ -785,26 +754,6 @@ impl Client {
     }
 }
 
-fn listen_log(action: &str, song_id: i64, seconds: u64) -> Result<Value> {
-    // A cloud queue can mix search, album and playlist results; it does not retain a single
-    // upstream source ID. Report the unknown source as 0 instead of inventing a playlist.
-    let mut data = json!({
-        "id": song_id.to_string(), "type": "song", "mainsite": "1",
-        "mainsiteWeb": "1", "content": "id=0"
-    });
-    if action == "play" {
-        data["download"] = json!(0);
-        data["end"] = json!("playend");
-        data["sourceId"] = json!("0");
-        data["time"] = json!(seconds);
-        data["wifi"] = json!(0);
-        data["source"] = json!("list");
-    }
-    let logs = serde_json::to_string(&json!([{ "action": action, "json": data }]))
-        .map_err(|_| Error::InvalidResponse)?;
-    Ok(json!({"logs": logs}))
-}
-
 fn fill_album_covers(album: &Album, songs: &mut [Song]) {
     for song in songs {
         if song.album.id == album.id && song.album.cover_url.as_deref().is_none_or(str::is_empty) {
@@ -958,7 +907,7 @@ fn classify(code: i64) -> Error {
 
 fn valid_cookie_pair(name: &str, value: &str) -> bool {
     !name.is_empty()
-        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
         && !value.bytes().any(|b| b == b'\r' || b == b'\n' || b == b';')
 }
 

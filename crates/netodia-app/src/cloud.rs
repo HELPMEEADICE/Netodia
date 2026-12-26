@@ -10,7 +10,7 @@ use std::future::Future;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use lru::LruCache;
 use netodia_core::entities::cloud::{
@@ -18,7 +18,7 @@ use netodia_core::entities::cloud::{
     Playlist, Quality, RecentSong, RoamingMode, SearchKind, SearchResult, Song, StreamTicket,
 };
 use netodia_core::error::{AppError, AppResult};
-use netodia_net::netease::{Client, QrStatus as NetEaseQrStatus};
+use netodia_net::netease::{Client, ListenEvent, QrStatus as NetEaseQrStatus};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Mutex, watch};
 use tokio_util::sync::CancellationToken;
@@ -629,21 +629,30 @@ impl CloudService {
         (*cached_account == account_id && *generation == status.generation).then(|| songs.clone())
     }
 
-    /// Report a completed listening session only to the account that actually heard it.
+    /// Report a listening event only to the account that actually heard it.
     /// Reporting failures stay in the background and never change the login or player state.
     pub async fn report_listen(
         &self,
         song_id: i64,
-        seconds: u64,
+        duration_secs: u64,
+        event: ListenEvent,
+        observed_at: SystemTime,
         generation: u64,
     ) -> AppResult<()> {
+        let client_generation = self.client.generation();
         let (_account, cancellation) = self.account_snapshot()?;
         if self.status().generation != generation {
             return Ok(());
         }
         validate_id("歌曲", song_id)?;
         self.account_request_in_generation(
-            self.client.report_listen(song_id, seconds),
+            self.client.report_listen(
+                song_id,
+                duration_secs,
+                event,
+                observed_at,
+                client_generation,
+            ),
             cancellation,
         )
         .await?;

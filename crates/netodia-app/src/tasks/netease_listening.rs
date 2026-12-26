@@ -1,6 +1,6 @@
 //! Read-only listening tap. Sampling never waits for HTTP and never mutates the player.
 
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use netodia_core::error::describe;
 use netodia_engine::player::engine::state::lock_state;
@@ -12,17 +12,17 @@ use crate::state::AppState;
 use crate::tasks::TaskSpawner;
 
 mod tracker;
-use tracker::{ListenKey, ListenReport, ListenSample, ListenTracker};
+use tracker::{ListenKey, ListenReport, ListenSample, ListenTracker, SAMPLE_INTERVAL};
 
 pub fn spawn(spawner: &TaskSpawner, state: &AppState) {
-    // Bounded memory when offline. Reports are not retried because the service provides no
-    // idempotency key; a timeout may mean the listen was already accepted.
-    let (reports, mut pending) = mpsc::channel::<ListenReport>(32);
+    // Capacity for 32 start/finish pairs. The service has no idempotency key, so retrying
+    // after a timeout could duplicate a listen it already accepted.
+    let (reports, mut pending) = mpsc::channel::<(ListenReport, SystemTime)>(64);
     let cloud = state.cloud.clone();
     spawner.spawn_cancellable(move |shutdown| async move {
         let worker = async {
-            while let Some(report) = pending.recv().await {
-                submit(&cloud, report).await;
+            while let Some((report, observed_at)) = pending.recv().await {
+                submit(&cloud, report, observed_at).await;
             }
         };
         tokio::pin!(worker);
@@ -42,7 +42,7 @@ pub fn spawn(spawner: &TaskSpawner, state: &AppState) {
     spawner.spawn_cancellable(move |shutdown| async move {
         let mut tracker = ListenTracker::default();
         let mut last = Instant::now();
-        let mut interval = tokio::time::interval(Duration::from_millis(500));
+        let mut interval = tokio::time::interval(SAMPLE_INTERVAL);
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             let exiting = tokio::select! {
@@ -87,24 +87,33 @@ fn sample(state: &AppState) -> ListenSample {
         key,
         playing: player.status == PlaybackStatus::Playing,
         position_ms: player.position_ms,
+        duration_ms: player.duration_ms,
         speed: player.playback_speed,
         decoder_generation: state.cloud_playback.decoder_generation(),
     }
 }
 
-fn enqueue(reports: &mpsc::Sender<ListenReport>, report: ListenReport) {
-    if reports.try_send(report).is_err() {
+fn enqueue(reports: &mpsc::Sender<(ListenReport, SystemTime)>, report: ListenReport) {
+    // Network delays must not move a listen into the next day.
+    if reports.try_send((report, SystemTime::now())).is_err() {
         log::warn!("NetEase listening report queue is full or closed; dropping one report");
     }
 }
 
-async fn submit(cloud: &CloudService, report: ListenReport) {
+async fn submit(cloud: &CloudService, report: ListenReport, observed_at: SystemTime) {
     let status = cloud.status();
     if status.account.is_none() || status.generation != report.key.account_generation {
         return;
     }
-    if let Err(error) =
-        cloud.report_listen(report.key.song_id, report.seconds, report.key.account_generation).await
+    if let Err(error) = cloud
+        .report_listen(
+            report.key.song_id,
+            report.duration_secs,
+            report.event,
+            observed_at,
+            report.key.account_generation,
+        )
+        .await
     {
         log::warn!("NetEase listening report: {}", describe(&error));
     }

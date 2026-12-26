@@ -197,6 +197,7 @@ color-thief = "0.2.2"
 reqwest = { version = "0.13.5", default-features = false, features = [
     "form",
     "json",
+    "multipart",
     "query",
     "blocking",
     "rustls",
@@ -206,6 +207,7 @@ reqwest = { version = "0.13.5", default-features = false, features = [
 # Direct NetEase protocol primitives. Keep cryptographic operations in the network tier.
 aes = "0.8.4"
 aes-gcm = "0.10.3"
+chacha20 = "0.10.2"
 base64 = "0.22.1"
 md-5 = "0.11.0"
 num-bigint = "0.4.6"

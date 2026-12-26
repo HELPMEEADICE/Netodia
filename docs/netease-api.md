@@ -17,40 +17,51 @@ The endpoint registry is `netodia-net::netease::endpoints`. YesPlayMusic's wrapp
 | Lyrics | `/api/song/lyric` | EAPI | original, translation, romanization |
 | Daily / FM | `/api/v3/discovery/recommend/songs`, `/api/v1/radio/get` | WEAPI | songs |
 | Favorites | `/api/song/like/get`, `/api/radio/like` | WEAPI | IDs, acknowledgement |
-| Listening history | `https://clientlog.music.163.com/eapi/feedback/weblog` | EAPI | sequential `startplay`, `play` acknowledgements |
+| Listening history | `https://clientlog3.music.163.com/api/clientlog/encrypt/upload?multiupload=true` | NCBL v3 multipart | separate `_plv` and `_pld` file receipts |
 | Saved content | `/api/{user/playlist,album/sublist,artist/sublist}` | WEAPI | entity lists |
 
 XEAPI bootstraps its public key from `/api/bsr/sk/get`, verifies the response HMAC,
 then wraps a random AES key with ephemeral X25519 and AES-GCM. Guest sessions
 use `/api/register/anonimous`. Credentials are attached only to NetEase API calls,
-never to a returned CDN address. Safe reads receive at most two attempts; writes
-are never automatically retried. Session generations reject stale responses.
+never to a returned CDN address. Safe reads receive at most two attempts. The client
+never repeats a potentially delivered write. Session generations reject stale responses.
 
-Listening reporting follows API Enhanced's [scrobble module](https://github.com/NeteaseCloudMusicApiEnhanced/api-enhanced/blob/main/module/scrobble.js)
-and the local YesPlayMusic `src/electron/scrobble.js`: use the clientlog host, sign
-`/api/feedback/weblog` with EAPI, and use its macOS desktop reporting profile.
-The ordinary music/WEAPI feedback endpoint is not used for listening history.
+### Listening time
 
-`netodia-app::tasks::netease_listening` samples the existing player state every 500 ms.
-Only signed-in cloud songs with real position advancement count; local database IDs,
-pause/buffering time, seek jumps and system suspension do not. A successful cloud-track
-start carries a listening generation so repeating the same song creates a new listen,
-while seeking or changing quality keeps the current listen. Time is measured in actual
-seconds at the selected playback speed, rather than the absolute track position.
-On track change, stop, or clean exit the tap queues one `startplay` / `play` pair,
-with unknown source ID `0`. Pausing retains the session until it resumes or ends.
-The API facade rejects queued records from a previous account generation and clears its
-recent-song cache after successful reporting. Failures only produce a sanitized log warning.
+The old feedback endpoint can acknowledge an event without crediting listening time.
+The [desktop reporting comparison](https://github.com/MeiloX/MeiloX-Netease-Source/pull/4)
+documents this behavior. The upload format follows API Enhanced's
+[scrobble_v1](https://cdn.jsdelivr.net/npm/@neteasecloudmusicapienhanced/api@4.42.0/module/scrobble_v1.js)
+and [NCBL format](https://cdn.jsdelivr.net/npm/@neteasecloudmusicapienhanced/api@4.42.0/util/ncbl.js).
+Each file carries one small Zstandard frame and the signed-in desktop session. Its HTTP
+cookie and file metadata use the same device ID and account. No log files are saved to disk.
 
-Reporting is best effort: sampling can miss sub-second boundaries, listens shorter than
-one second are ignored, and the in-memory queue holds at most 32 completed listens.
-Writes are not retried to avoid duplicate counts after ambiguous timeouts. Exit allows
-two seconds for the queue to drain; crashes, offline exits and queue overflow can lose
-pending reports. A successful acknowledgement confirms receipt, not immediate inclusion
-in every NetEase statistic; account totals/footprints require verification in the official
-client after real playback and remain subject to the service's counting rules.
+`netodia-app::tasks::netease_listening` samples the player every 500 ms. Only signed-in
+cloud songs with advancing playback count. After one second of actual listening, it queues
+one `_plv` start event. A track change, stop or clean exit queues a separate `_pld`
+duration event even if the start request failed. Both timestamps are captured before queuing.
+Repeating a track starts a new listen. Pausing, seeking or changing quality keeps the current one.
 
-QR login follows the YesPlayMusic/API Enhanced request defaults: it requests a QR key
+The duration event carries elapsed listening seconds in `time` and `realtime`, capped at the
+known song length. It excludes paused or stalled time, seek jumps and system suspension.
+The last known position within two sampling intervals of the end, adjusted for speed,
+indicates `playend`. Other finishes use `interrupt`. Mixed queues use the track as the source.
+
+The worker drops events from previous accounts. A connection failure before transmission
+can use the [alternate NetEase host](https://github.com/Wow-CaiCai/Coda/blob/1e8deb626ff2b2d270bd967a2a9e1c8f674b8c4c/docs/archive/netease-playback-history-diagnosis.md)
+at `music.163.com` with the same upload path. The worker never repeats a possibly delivered
+write. It clears the recent-song cache only after HTTP success, business code 200 and an
+exact match for the filename in `data.successfiles`. Errors produce sanitized log warnings.
+
+Sampling can miss sub-second boundaries. The in-memory queue holds 64 events and has two
+seconds to drain at exit. Crashes, offline exits or queue overflow can lose pending events.
+For an account-level check, compare today's listening time in the official client before
+and after playing several full cloud songs in Netodia. Allow for processing delays.
+The receipt confirms file acceptance. NetEase decides which statistics include the listen.
+
+### Account sessions
+
+QR login follows the YesPlayMusic/API Enhanced request defaults. It requests a QR key
 directly over EAPI with the desktop cookie profile and iPhone user agent. It must not
 register an anonymous XEAPI session before creating the QR key; that changes the device
 context and can trigger the phone's environment-risk rejection.
